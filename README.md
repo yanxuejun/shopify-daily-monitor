@@ -42,9 +42,20 @@
    git push -u origin main
    ```
 
-### 第 2 步：配置 5 个邮件 Secrets
-打开仓库 → **Settings** → **Secrets and variables** → **Actions** → **New repository secret**，依次添加：
+### 第 2 步：配置邮件 Secrets（推荐 Resend，也兼容 SMTP）
 
+打开仓库 → **Settings** → **Secrets and variables** → **Actions** → **New repository secret**：
+
+#### 方式 A：使用 Resend API（推荐，无需 SMTP 授权码）
+| Secret 名称 | 说明 | 示例 |
+| --- | --- | --- |
+| `RESEND_API_KEY` | Resend API Key（`re_` 开头） | `re_xxxxxxxxxxxx` |
+| `EMAIL_TO` | 收件邮箱（多个用英文逗号分隔） | `me@example.com` |
+| `RESEND_FROM` | （可选）发件人地址，默认 `Shopify Monitor <onboarding@resend.dev>` | `Monitor <report@yourdomain.com>` |
+
+> 注意：Resend 默认发件地址 `onboarding@resend.dev` 仅支持发往你 **Resend 账号注册邮箱**；如需发往其他邮箱，需在 Resend 控制台验证自定义域名并配置 `RESEND_FROM`。
+
+#### 方式 B：使用 SMTP 邮箱（未配置 `RESEND_API_KEY` 时自动启用）
 | Secret 名称 | 说明 | 示例 |
 | --- | --- | --- |
 | `SMTP_HOST` | SMTP 服务器地址 | `smtp.qq.com` |
@@ -53,7 +64,7 @@
 | `SMTP_PASS` | **SMTP 授权码 / 应用专用密码**（非登录密码） | `abcdefghijklmnop` |
 | `EMAIL_TO` | 收件邮箱（多个用英文逗号分隔） | `me@example.com` |
 
-> 可选：如需指定不同的发件人显示地址，可额外添加 `EMAIL_FROM`。
+> 可选：SMTP 模式下如需指定不同的发件人显示地址，可额外添加 `EMAIL_FROM`。
 
 ### 第 3 步：手动测试运行
 1. 打开仓库顶部 **Actions** 标签页。

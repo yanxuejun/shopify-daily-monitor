@@ -943,7 +943,7 @@ def _build_email_text(
     return "\n".join(lines)
 
 
-def send_email(
+async def send_email(
     date_str: str,
     stores: list[StoreResult],
     stats: dict[str, int],
@@ -959,31 +959,86 @@ def send_email(
         log("今日无新增真实新站且 SEND_EMPTY_EMAIL=false，跳过发送邮件。")
         return
 
-    smtp_host = (os.getenv("SMTP_HOST") or "").strip()
-    smtp_port = parse_int(os.getenv("SMTP_PORT"), 465)
-    smtp_user = (os.getenv("SMTP_USER") or "").strip()
-    smtp_pass = (os.getenv("SMTP_PASS") or "").strip()
     email_to_raw = (os.getenv("EMAIL_TO") or "").strip()
-    email_from = (os.getenv("EMAIL_FROM") or smtp_user).strip()
-
-    if not all([smtp_host, smtp_user, smtp_pass, email_to_raw]):
-        log("SMTP 配置不完整（需设置 SMTP_HOST/SMTP_USER/SMTP_PASS/EMAIL_TO），跳过发送邮件。")
-        return
-
     recipients = [r.strip() for r in email_to_raw.split(",") if r.strip()]
     if not recipients:
         log("EMAIL_TO 未配置有效收件人，跳过发送邮件。")
         return
 
-    msg = MIMEMultipart("mixed")
     subject = f"[Shopify日报] {date_str} 新增 {len(stores)} 个真实独立站"
+    text_body = _build_email_text(date_str, stores, stats)
+    html_body = _build_email_html(date_str, stores, stats)
+
+    # 优先使用 Resend HTTP API
+    resend_api_key = (os.getenv("RESEND_API_KEY") or "").strip()
+    if resend_api_key:
+        email_from = (
+            os.getenv("RESEND_FROM")
+            or os.getenv("EMAIL_FROM")
+            or "Shopify Monitor <onboarding@resend.dev>"
+        ).strip()
+        payload: dict[str, object] = {
+            "from": email_from,
+            "to": recipients,
+            "subject": subject,
+            "html": html_body,
+            "text": text_body,
+        }
+        if csv_path.exists():
+            payload["attachments"] = [
+                {
+                    "filename": csv_path.name,
+                    "content": base64.b64encode(csv_path.read_bytes()).decode("ascii"),
+                }
+            ]
+
+        headers = {
+            "Authorization": f"Bearer {resend_api_key}",
+            "Content-Type": "application/json",
+            "User-Agent": "shopify-daily-monitor/1.0",
+        }
+        log(f"正在通过 Resend API 发送邮件至 {', '.join(recipients)}（发件人: {email_from}）...")
+        timeout = aiohttp.ClientTimeout(total=30)
+        async with aiohttp.ClientSession(timeout=timeout) as session:
+            async with session.post(
+                "https://api.resend.com/emails",
+                headers=headers,
+                json=payload,
+            ) as resp:
+                resp_text = await resp.text(encoding="utf-8", errors="ignore")
+                if resp.status in (200, 201):
+                    try:
+                        email_id = json.loads(resp_text).get("id", "unknown")
+                    except json.JSONDecodeError:
+                        email_id = "unknown"
+                    log(f"Resend 邮件发送成功！id={email_id}")
+                    return
+                raise RuntimeError(
+                    f"Resend API 发送失败 (HTTP {resp.status}): {resp_text}"
+                )
+
+    # 回退使用 SMTP 发信
+    smtp_host = (os.getenv("SMTP_HOST") or "").strip()
+    smtp_port = parse_int(os.getenv("SMTP_PORT"), 465)
+    smtp_user = (os.getenv("SMTP_USER") or "").strip()
+    smtp_pass = (os.getenv("SMTP_PASS") or "").strip()
+    email_from = (os.getenv("EMAIL_FROM") or smtp_user).strip()
+
+    if not all([smtp_host, smtp_user, smtp_pass]):
+        log(
+            "未配置 RESEND_API_KEY 且 SMTP 配置不完整"
+            "（需设置 RESEND_API_KEY 或 SMTP_HOST/SMTP_USER/SMTP_PASS），跳过发送邮件。"
+        )
+        return
+
+    msg = MIMEMultipart("mixed")
     msg["Subject"] = Header(subject, "utf-8")
     msg["From"] = email_from
     msg["To"] = ", ".join(recipients)
 
     body_part = MIMEMultipart("alternative")
-    body_part.attach(MIMEText(_build_email_text(date_str, stores, stats), "plain", "utf-8"))
-    body_part.attach(MIMEText(_build_email_html(date_str, stores, stats), "html", "utf-8"))
+    body_part.attach(MIMEText(text_body, "plain", "utf-8"))
+    body_part.attach(MIMEText(html_body, "html", "utf-8"))
     msg.attach(body_part)
 
     if csv_path.exists():
@@ -1117,7 +1172,7 @@ async def async_main() -> None:
         "scanned": len(fresh_domains),
         "dns_matched": len(dns_matched),
     }
-    send_email(date_str, verified_stores, stats, csv_path, args.dry_run)
+    await send_email(date_str, verified_stores, stats, csv_path, args.dry_run)
 
 
 def main() -> None:
