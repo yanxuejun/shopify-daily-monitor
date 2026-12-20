@@ -1,0 +1,117 @@
+# Shopify 每日新增真实独立站监控（零成本邮件日报版）
+
+本工具基于 **GitHub Actions 免费额度 + 公开每日新注册域名源（NRD）+ DNS/HTTP 自动化验真**，每天北京时间 **09:00** 自动扫描新增独立域名，筛选出**真实运营的 Shopify 自定义域名独立站**，并发送 HTML 日报邮件（附带 Excel 可直接打开的 UTF-8-SIG CSV）。
+
+---
+
+## 一、核心原理与过滤规则
+
+1. **只看独立域名**：
+   - 自动剔除 `*.myshopify.com`、`shopify.com`、`wordpress.com`、`wixsite.com`、`myshoplaza.com`、`myshopline.com` 等免费子域。
+   - 若访问首页最终跳转回 `*.myshopify.com`，也会直接排除。
+2. **双源互补拉取**：
+   - **WhoisDS** 每日免费新注册域名压缩包
+   - **WhoisFreaks** GitHub 免费每日新注册域名 CSV
+3. **DNS 极速初筛**：
+   - 优先使用开源工具 `dnsx`（未安装时自动回退到 `dnspython`）并发探测根域名 `A` 记录（Shopify IP 段 `23.227.32.0/19`）和 `www.` 的 `CNAME` 记录（`*.myshopify.com` / `*.shopify.com`）。
+4. **真实度验真与打分（0–100 分）**：
+   - 排除非 HTTP 200 及 `/password` 密码锁定页；
+   - 校验 Shopify 响应头或页面指纹；
+   - 读取 `/products.json?limit=20`（若受限则回退读取 `/sitemap_products_1.xml`），自动过滤掉 `Snowboard`、`Example T-Shirt` 等默认测试商品；
+   - 检测商业追踪像素：**Meta、Google、TikTok、Klaviyo、Pinterest、Snap**；
+   - 检测合规政策页（退款/隐私/条款/物流）和自定义域名邮箱；
+   - 综合打分（商品数、有图商品、像素数、政策页、域名邮箱、非模板标题）。
+5. **不重复推送 + 自动复检未上线新站**：
+   - 只有**验真通过**的域名会写入 `data/seen_domains.txt` 去重；
+   - 刚注册但还在密码页阶段的新域名**不会**写入去重列表，配合 `LOOKBACK_DAYS=1,2,3,7` 会在后续几天自动复检，一旦上线即刻推送。
+
+---
+
+## 二、5 分钟零成本部署（GitHub Actions）
+
+### 第 1 步：创建私有仓库并上传代码
+1. 登录 GitHub，点击 **New repository**，创建一个**Private（私有）**仓库（如 `shopify-daily-monitor`）。
+2. 将本目录（`shopify-daily-monitor`）下的所有文件推送或上传到仓库（注意确保包含隐藏目录 `.github/workflows/daily-monitor.yml`）：
+   ```bash
+   cd shopify-daily-monitor
+   git init
+   git add .
+   git commit -m "init shopify daily monitor"
+   git branch -M main
+   git remote add origin https://github.com/你的用户名/shopify-daily-monitor.git
+   git push -u origin main
+   ```
+
+### 第 2 步：配置 5 个邮件 Secrets
+打开仓库 → **Settings** → **Secrets and variables** → **Actions** → **New repository secret**，依次添加：
+
+| Secret 名称 | 说明 | 示例 |
+| --- | --- | --- |
+| `SMTP_HOST` | SMTP 服务器地址 | `smtp.qq.com` |
+| `SMTP_PORT` | SMTP 端口 | `465` |
+| `SMTP_USER` | 发件邮箱账号 | `123456@qq.com` |
+| `SMTP_PASS` | **SMTP 授权码 / 应用专用密码**（非登录密码） | `abcdefghijklmnop` |
+| `EMAIL_TO` | 收件邮箱（多个用英文逗号分隔） | `me@example.com` |
+
+> 可选：如需指定不同的发件人显示地址，可额外添加 `EMAIL_FROM`。
+
+### 第 3 步：手动测试运行
+1. 打开仓库顶部 **Actions** 标签页。
+2. 左侧选择 **Daily Shopify Independent Store Monitor**。
+3. 点击右侧 **Run workflow** → **Run workflow**（可勾选 `dry_run` 仅生成 CSV 不发邮件先测试）。
+4. 跑通后，每天北京时间 **09:00** 会自动运行并发送邮件日报（可在 `.github/workflows/daily-monitor.yml` 中修改 `cron` 调整时间）。
+
+---
+
+## 三、常见邮箱 SMTP 配置参考
+
+| 邮箱 | `SMTP_HOST` | `SMTP_PORT` | 密码获取方式 |
+| --- | --- | --- | --- |
+| **QQ 邮箱** | `smtp.qq.com` | `465` | 网页版设置 → 账户 → POP3/IMAP/SMTP 服务 → 开启并生成 **授权码** |
+| **163 邮箱** | `smtp.163.com` | `465` | 网页版设置 → POP3/SMTP/IMAP → 开启并获取 **客户端授权密码** |
+| **Gmail** | `smtp.gmail.com` | `465` 或 `587` | 开启两步验证 → Google 账号安全 → 创建 **应用专用密码** |
+
+---
+
+## 四、可选调优参数
+
+可在 GitHub 仓库的 **Settings → Secrets and variables → Actions → Variables** 中添加以下变量（或本地写入 `.env`）：
+
+| 变量名 | 默认值 | 说明 |
+| --- | --- | --- |
+| `LOOKBACK_DAYS` | `1,2,3,7` | 回溯哪些天的 NRD 数据（UTC 日期偏移） |
+| `MIN_PRODUCTS` | `3` | 最少真实商品数 |
+| `MIN_SCORE` | `40` | 最低真实度评分（0–100） |
+| `REQUIRE_PIXEL` | `false` | 设为 `true` 时只推送安装了广告/追踪像素的站点（更精准但数量更少） |
+| `SEND_EMPTY_EMAIL` | `true` | 当日无新增时是否仍发送提醒邮件 |
+| `HTTP_CONCURRENCY` | `20` | HTTP 验真并发数 |
+| `DNS_CONCURRENCY` | `250` | DNS 探测并发数 |
+| `MAX_CANDIDATES` | `0` | 最大 HTTP 验真候选域名数（`0` 表示不限制） |
+
+---
+
+## 五、本地运行与测试
+
+如果你本机已安装 Python 3.10+：
+
+```bash
+pip install -r requirements.txt
+cp .env.example .env
+# 编辑 .env 填入你的 SMTP 配置
+
+# 试运行（不发邮件、不改 seen_domains.txt）
+python monitor.py --dry-run
+
+# 使用本地自定义域名列表测试（例如 ICANN CZDS 数据）
+python monitor.py --input-file my_domains.txt --dry-run
+
+# 正式运行并发邮件
+python monitor.py
+```
+
+---
+
+## 六、说明与注意事项
+
+- GitHub Actions 定时任务在高峰期可能存在几分钟到十几分钟的启动延迟，属于正常现象。
+- WhoisDS 与 WhoisFreaks 属于免费公开数据源，覆盖量足够日常挖掘，但若需**全量无遗漏**的 `.com` / `.net` / `.shop` 等域名，可免费注册 [ICANN CZDS](https://czds.icann.org/) 申请 Zone File 权限，生成新增差集文件后通过 `--input-file` 传入 `monitor.py`。

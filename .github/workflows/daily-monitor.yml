@@ -1,0 +1,108 @@
+name: Daily Shopify Independent Store Monitor
+
+on:
+  schedule:
+    # 每天 UTC 01:00 运行（即北京时间 09:00）
+    - cron: '0 1 * * *'
+  workflow_dispatch:
+    inputs:
+      lookback_days:
+        description: '覆盖回溯天数（如 1,2,3,7），留空使用默认配置'
+        required: false
+        default: ''
+      min_products:
+        description: '覆盖最少真实商品数（如 3），留空使用默认配置'
+        required: false
+        default: ''
+      dry_run:
+        description: '试运行（不发邮件、不更新 seen_domains.txt）'
+        required: false
+        type: boolean
+        default: false
+
+permissions:
+  contents: write
+
+jobs:
+  monitor:
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Python 3.11
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+          cache: 'pip'
+
+      - name: Install Python dependencies
+        run: |
+          python -m pip install --upgrade pip
+          pip install -r requirements.txt
+
+      - name: Install dnsx (optional fast DNS scanner)
+        continue-on-error: true
+        run: |
+          set -euo pipefail
+          URL=$(curl -fsSL https://api.github.com/repos/projectdiscovery/dnsx/releases/latest \
+            | jq -r '.assets[] | select(.name | test("linux_amd64\\.zip$")) | .browser_download_url' \
+            | head -n 1)
+          if [ -n "${URL:-}" ]; then
+            curl -fsSL "$URL" -o /tmp/dnsx.zip
+            unzip -qo /tmp/dnsx.zip dnsx -d /tmp
+            sudo mv /tmp/dnsx /usr/local/bin/dnsx
+            sudo chmod +x /usr/local/bin/dnsx
+            rm -f /tmp/dnsx.zip
+            dnsx -version
+          else
+            echo "未找到 dnsx linux_amd64 发布包，将回退使用 dnspython。"
+          fi
+
+      - name: Run Shopify daily monitor
+        env:
+          SMTP_HOST: ${{ secrets.SMTP_HOST }}
+          SMTP_PORT: ${{ secrets.SMTP_PORT }}
+          SMTP_USER: ${{ secrets.SMTP_USER }}
+          SMTP_PASS: ${{ secrets.SMTP_PASS }}
+          EMAIL_TO: ${{ secrets.EMAIL_TO }}
+          EMAIL_FROM: ${{ secrets.EMAIL_FROM }}
+          LOOKBACK_DAYS: ${{ inputs.lookback_days || vars.LOOKBACK_DAYS || '1,2,3,7' }}
+          MIN_PRODUCTS: ${{ inputs.min_products || vars.MIN_PRODUCTS || '3' }}
+          MIN_SCORE: ${{ vars.MIN_SCORE || '40' }}
+          REQUIRE_PIXEL: ${{ vars.REQUIRE_PIXEL || 'false' }}
+          SEND_EMPTY_EMAIL: ${{ vars.SEND_EMPTY_EMAIL || 'true' }}
+          HTTP_CONCURRENCY: ${{ vars.HTTP_CONCURRENCY || '20' }}
+          DNS_CONCURRENCY: ${{ vars.DNS_CONCURRENCY || '250' }}
+          MAX_CANDIDATES: ${{ vars.MAX_CANDIDATES || '0' }}
+          DRY_RUN: ${{ inputs.dry_run || false }}
+        run: |
+          ARGS=""
+          if [ "${DRY_RUN}" = "true" ]; then
+            ARGS="--dry-run"
+          fi
+          python monitor.py ${ARGS}
+
+      - name: Upload CSV output artifact
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: shopify-daily-report-${{ github.run_id }}
+          path: output/*.csv
+          if-no-files-found: ignore
+          retention-days: 30
+
+      - name: Commit updated state and report
+        if: ${{ inputs.dry_run != true }}
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add data/ output/
+          if git diff --cached --quiet; then
+            echo "没有需要提交的新状态或报告文件。"
+          else
+            git commit -m "chore: update daily shopify report and seen domains"
+            git push
+          fi
