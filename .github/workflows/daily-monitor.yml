@@ -79,6 +79,9 @@ jobs:
           HTTP_CONCURRENCY: ${{ vars.HTTP_CONCURRENCY || '20' }}
           DNS_CONCURRENCY: ${{ vars.DNS_CONCURRENCY || '250' }}
           MAX_CANDIDATES: ${{ vars.MAX_CANDIDATES || '0' }}
+          LLM_API_KEY: ${{ secrets.LLM_API_KEY }}
+          LLM_BASE_URL: ${{ vars.LLM_BASE_URL || '' }}
+          LLM_MODEL: ${{ vars.LLM_MODEL || '' }}
           DRY_RUN: ${{ inputs.dry_run || false }}
         run: |
           ARGS=""
@@ -87,12 +90,14 @@ jobs:
           fi
           python monitor.py ${ARGS}
 
-      - name: Upload CSV output artifact
+      - name: Upload CSV and SQLite artifacts
         if: always()
         uses: actions/upload-artifact@v4
         with:
           name: shopify-daily-report-${{ github.run_id }}
-          path: output/*.csv
+          path: |
+            output/*.csv
+            data/shopify_stores.db
           if-no-files-found: ignore
           retention-days: 30
 

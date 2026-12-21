@@ -21,9 +21,14 @@
    - 检测商业追踪像素：**Meta、Google、TikTok、Klaviyo、Pinterest、Snap**；
    - 检测合规政策页（退款/隐私/条款/物流）和自定义域名邮箱；
    - 综合打分（商品数、有图商品、像素数、政策页、域名邮箱、非模板标题）。
-5. **不重复推送 + 自动复检未上线新站**：
-   - 只有**验真通过**的域名会写入 `data/seen_domains.txt` 去重；
-   - 刚注册但还在密码页阶段的新域名**不会**写入去重列表，配合 `LOOKBACK_DAYS=1,2,3,7` 会在后续几天自动复检，一旦上线即刻推送。
+5. **零成本站点分析与点评**：
+   - 自动提取并归类 **主营品类 / 主营产品**（覆盖英语、法语、西语、德语、希伯来语、阿语等多语言关键词）；
+   - 按 **硬证据（JSON-LD / 联系政策页 / 页脚地址与区号）→ 域名国别后缀 → 币种与语言推测** 三级优先级识别 **品牌国家**；
+   - 结合币种、语言及配送/多地区信息判断 **面向市场**，并生成一句话中文 **综合点评**（如已配置 `LLM_API_KEY`，还可选用大模型精炼）。
+6. **SQLite 持久化 + 不重复推送 + 自动复检未上线新站**：
+   - 每日验真通过的独立站及运行统计自动写入 **`data/shopify_stores.db`**（使用 `DELETE` 日志模式，无 `.db-wal`/`.db-shm` 临时文件），首次运行时会自动从 `output/shopify_stores_*.csv` 回填历史记录；
+   - 只有**验真通过**的域名会写入去重记录（`data/seen_domains.txt` 与 SQLite `stores` 表联合去重）；
+   - 刚注册还在密码页阶段的新域名**不会**写入去重列表，配合 `LOOKBACK_DAYS=1,2,3,7` 会在后续几天自动复检，一旦上线即刻推送。
 
 ---
 
@@ -98,10 +103,39 @@
 | `HTTP_CONCURRENCY` | `20` | HTTP 验真并发数 |
 | `DNS_CONCURRENCY` | `250` | DNS 探测并发数 |
 | `MAX_CANDIDATES` | `0` | 最大 HTTP 验真候选域名数（`0` 表示不限制） |
+| `LLM_API_KEY` | （空） | 可选 Secret：填入兼容 OpenAI 格式的 API Key 后，自动用大模型精炼点评（留空为 $0 内置规则点评） |
+| `LLM_BASE_URL` | `https://api.openai.com/v1` | 可选：LLM 接口地址 |
+| `LLM_MODEL` | `gpt-4o-mini` | 可选：LLM 模型名 |
 
 ---
 
-## 五、本地运行与测试
+## 五、SQLite 数据库结构与查询示例
+
+每日结果自动持久化在 `data/shopify_stores.db`，包含两张表：
+
+- **`stores`**：`discovered_date`、`discovered_at`、`domain`（唯一）、`url`、`title`、`description`、`category`、`product_summary`、`brand_country`、`target_market`、`commentary`、`language`、`currency`、`product_count`、`products_with_images`、`products_source`、`price_range`、`pixels`、`has_policy`、`has_domain_email`、`score`、`tier`、`sample_products`、`product_types`。
+- **`daily_runs`**：`run_date`、`ran_at`、`lookback_days`、`scanned_count`、`dns_matched_count`、`verified_count`、`high_intent_count`。
+
+常用查询示例（可用 DB Browser for SQLite 或 `sqlite3` CLI 打开）：
+
+```sql
+-- 查询最近发现的高意向独立站（含点评）
+SELECT discovered_date, domain, category, brand_country, target_market, score, commentary
+FROM stores
+WHERE score >= 70
+ORDER BY discovered_date DESC, score DESC
+LIMIT 20;
+
+-- 按品类和国家统计分布
+SELECT category, brand_country, COUNT(*) AS cnt
+FROM stores
+GROUP BY category, brand_country
+ORDER BY cnt DESC;
+```
+
+---
+
+## 六、本地运行与测试
 
 如果你本机已安装 Python 3.10+：
 
@@ -122,7 +156,7 @@ python monitor.py
 
 ---
 
-## 六、说明与注意事项
+## 七、说明与注意事项
 
 - GitHub Actions 定时任务在高峰期可能存在几分钟到十几分钟的启动延迟，属于正常现象。
 - WhoisDS 与 WhoisFreaks 属于免费公开数据源，覆盖量足够日常挖掘，但若需**全量无遗漏**的 `.com` / `.net` / `.shop` 等域名，可免费注册 [ICANN CZDS](https://czds.icann.org/) 申请 Zone File 权限，生成新增差集文件后通过 `--input-file` 传入 `monitor.py`。
