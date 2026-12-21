@@ -808,111 +808,114 @@ def _build_email_html(
     high_intent = sum(1 for s in stores if s.score >= 70 or (s.pixels and s.score >= 55))
     with_pixels = sum(1 for s in stores if s.pixels)
 
-    rows_html = []
+    cards_html = []
     for idx, s in enumerate(stores, start=1):
-        pixel_badges = (
-            " ".join(
+        tier_bg = "#fef2f2" if "高意向" in s.tier else "#ecfdf5"
+        tier_fg = "#b91c1c" if "高意向" in s.tier else "#047857"
+
+        clean_title = (s.title or "").strip()
+        title_html = ""
+        if clean_title and clean_title.lower() != s.domain.lower():
+            title_html = (
+                f'<div style="font-size:13px;color:#111827;margin-top:6px;line-height:1.4;'
+                f'word-break:break-word;overflow-wrap:anywhere;">{html.escape(clean_title)}</div>'
+            )
+
+        if s.pixels:
+            pixel_badges = " ".join(
                 f'<span style="display:inline-block;background:#eef2ff;color:#3730a3;'
-                f'border-radius:4px;padding:2px 6px;font-size:11px;margin:1px 2px 1px 0;">'
+                f'border-radius:4px;padding:2px 6px;font-size:11px;margin:4px 4px 0 0;">'
                 f"{html.escape(p)}</span>"
                 for p in s.pixels
             )
-            if s.pixels
-            else '<span style="color:#9ca3af;font-size:12px;">-</span>'
-        )
-        tier_bg = "#fef2f2" if "高意向" in s.tier else "#ecfdf5"
-        tier_fg = "#b91c1c" if "高意向" in s.tier else "#047857"
-        samples = html.escape(" / ".join(s.sample_products)) if s.sample_products else "-"
+            pixels_html = f'<div style="margin-top:4px;">{pixel_badges}</div>'
+        else:
+            pixels_html = (
+                '<div style="font-size:12px;color:#9ca3af;margin-top:6px;">像素: -</div>'
+            )
 
-        rows_html.append(
+        truncated_samples = [
+            (t[:45] + "...") if len(t) > 48 else t for t in s.sample_products if t
+        ]
+        samples_html = ""
+        if truncated_samples:
+            samples_text = html.escape(" / ".join(truncated_samples))
+            samples_html = (
+                f'<div style="font-size:12px;color:#6b7280;margin-top:6px;line-height:1.4;'
+                f'word-break:break-word;overflow-wrap:anywhere;">示例: {samples_text}</div>'
+            )
+
+        cards_html.append(
             f"""
-            <tr>
-              <td style="padding:10px 8px;border-bottom:1px solid #e5e7eb;text-align:center;color:#6b7280;">{idx}</td>
-              <td style="padding:10px 8px;border-bottom:1px solid #e5e7eb;">
-                <a href="{html.escape(s.url)}" target="_blank" style="color:#2563eb;text-decoration:none;font-weight:600;">
-                  {html.escape(s.domain)}
-                </a>
-              </td>
-              <td style="padding:10px 8px;border-bottom:1px solid #e5e7eb;max-width:200px;color:#111827;">
-                {html.escape(s.title)}
-              </td>
-              <td style="padding:10px 8px;border-bottom:1px solid #e5e7eb;white-space:nowrap;color:#111827;">
-                <strong>{s.product_count}</strong> 件<br>
-                <span style="font-size:12px;color:#6b7280;">{html.escape(s.price_range)}</span>
-              </td>
-              <td style="padding:10px 8px;border-bottom:1px solid #e5e7eb;">{pixel_badges}</td>
-              <td style="padding:10px 8px;border-bottom:1px solid #e5e7eb;white-space:nowrap;text-align:center;">
-                <strong style="font-size:14px;color:#111827;">{s.score}</strong><br>
-                <span style="display:inline-block;background:{tier_bg};color:{tier_fg};border-radius:999px;padding:1px 7px;font-size:11px;margin-top:2px;">
-                  {html.escape(s.tier)}
-                </span>
-              </td>
-              <td style="padding:10px 8px;border-bottom:1px solid #e5e7eb;font-size:12px;color:#4b5563;max-width:240px;">
-                {samples}
-              </td>
-            </tr>
+            <div style="border:1px solid #e5e7eb;border-radius:8px;padding:12px 14px;margin-bottom:10px;background:#ffffff;box-sizing:border-box;">
+              <table style="width:100%;border-collapse:collapse;table-layout:fixed;">
+                <tr>
+                  <td style="vertical-align:top;padding:0;word-break:break-all;overflow-wrap:anywhere;">
+                    <span style="font-size:12px;color:#6b7280;margin-right:4px;">#{idx}</span>
+                    <a href="{html.escape(s.url)}" target="_blank" style="font-size:15px;color:#2563eb;text-decoration:none;font-weight:600;line-height:1.35;word-break:break-all;overflow-wrap:anywhere;">{html.escape(s.domain)}</a>
+                  </td>
+                  <td style="vertical-align:top;text-align:right;white-space:nowrap;padding:0 0 0 8px;width:110px;">
+                    <span style="display:inline-block;background:{tier_bg};color:{tier_fg};border-radius:999px;padding:2px 8px;font-size:11px;font-weight:600;">
+                      {s.score}分 {html.escape(s.tier)}
+                    </span>
+                  </td>
+                </tr>
+              </table>
+              {title_html}
+              <div style="font-size:12px;color:#4b5563;margin-top:6px;line-height:1.4;word-break:break-word;overflow-wrap:anywhere;">
+                商品 <strong>{s.product_count}</strong> 件 · 价格 {html.escape(s.price_range)}
+              </div>
+              {pixels_html}
+              {samples_html}
+            </div>
             """
         )
 
-    if rows_html:
-        table_section = f"""
-        <div style="overflow-x:auto;">
-          <table style="width:100%;border-collapse:collapse;font-size:13px;background:#ffffff;border:1px solid #e5e7eb;border-radius:8px;">
-            <thead>
-              <tr style="background:#f9fafb;color:#374151;text-align:left;">
-                <th style="padding:10px 8px;border-bottom:1px solid #e5e7eb;text-align:center;">#</th>
-                <th style="padding:10px 8px;border-bottom:1px solid #e5e7eb;">独立域名</th>
-                <th style="padding:10px 8px;border-bottom:1px solid #e5e7eb;">店铺标题</th>
-                <th style="padding:10px 8px;border-bottom:1px solid #e5e7eb;">商品 / 价格</th>
-                <th style="padding:10px 8px;border-bottom:1px solid #e5e7eb;">追踪像素</th>
-                <th style="padding:10px 8px;border-bottom:1px solid #e5e7eb;text-align:center;">评分 / 评级</th>
-                <th style="padding:10px 8px;border-bottom:1px solid #e5e7eb;">示例商品</th>
-              </tr>
-            </thead>
-            <tbody>
-              {"".join(rows_html)}
-            </tbody>
-          </table>
-        </div>
-        """
+    if cards_html:
+        list_section = "".join(cards_html)
     else:
-        table_section = """
-        <div style="padding:24px;text-align:center;background:#f9fafb;border:1px solid #e5e7eb;border-radius:8px;color:#6b7280;">
+        list_section = """
+        <div style="padding:20px 14px;text-align:center;background:#f9fafb;border:1px solid #e5e7eb;border-radius:8px;color:#6b7280;font-size:13px;line-height:1.5;">
           今日未筛选到符合条件的全新真实 Shopify 独立站（可能是当天 NRD 源尚未更新，或新站点仍在密码页阶段，脚本将在后续几天自动复检）。
         </div>
         """
 
     return f"""<!DOCTYPE html>
 <html lang="zh-CN">
-<head><meta charset="utf-8"></head>
-<body style="margin:0;padding:16px;background:#f3f4f6;font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',Roboto,'PingFang SC','Microsoft YaHei',sans-serif;">
-  <div style="max-width:1024px;margin:0 auto;background:#ffffff;border-radius:10px;padding:24px;box-shadow:0 1px 3px rgba(0,0,0,0.08);">
-    <h2 style="margin:0 0 6px 0;color:#111827;">Shopify 每日新增真实独立站日报（{html.escape(date_str)}）</h2>
-    <p style="margin:0 0 18px 0;color:#6b7280;font-size:13px;">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+</head>
+<body style="margin:0;padding:12px;background:#f3f4f6;font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',Roboto,'PingFang SC','Microsoft YaHei',sans-serif;">
+  <div style="max-width:640px;width:100%;margin:0 auto;background:#ffffff;border-radius:10px;padding:16px;box-sizing:border-box;box-shadow:0 1px 3px rgba(0,0,0,0.08);">
+    <h2 style="margin:0 0 6px 0;font-size:18px;line-height:1.35;color:#111827;word-break:break-word;">Shopify 每日新增真实独立站日报（{html.escape(date_str)}）</h2>
+    <p style="margin:0 0 14px 0;color:#6b7280;font-size:12px;line-height:1.5;">
       仅收录独立自定义域名（已剔除 *.myshopify.com 等免费子域），已过滤密码页、空站及默认测试商品。完整数据见附件 CSV。
     </p>
-    <table style="width:100%;border-collapse:separate;border-spacing:8px 0;margin:0 -8px 20px -8px;">
+    <table style="width:100%;table-layout:fixed;border-collapse:separate;border-spacing:6px;margin:0 0 14px 0;">
       <tr>
-        <td style="background:#f9fafb;border:1px solid #e5e7eb;border-radius:8px;padding:12px;text-align:center;">
-          <div style="font-size:12px;color:#6b7280;">扫描独立域名</div>
-          <div style="font-size:20px;font-weight:700;color:#111827;margin-top:4px;">{stats["scanned"]:,}</div>
+        <td style="width:50%;background:#f9fafb;border:1px solid #e5e7eb;border-radius:8px;padding:10px 6px;text-align:center;">
+          <div style="font-size:11px;color:#6b7280;">扫描独立域名</div>
+          <div style="font-size:18px;font-weight:700;color:#111827;margin-top:3px;">{stats["scanned"]:,}</div>
         </td>
-        <td style="background:#f9fafb;border:1px solid #e5e7eb;border-radius:8px;padding:12px;text-align:center;">
-          <div style="font-size:12px;color:#6b7280;">DNS 命中 Shopify</div>
-          <div style="font-size:20px;font-weight:700;color:#111827;margin-top:4px;">{stats["dns_matched"]:,}</div>
+        <td style="width:50%;background:#f9fafb;border:1px solid #e5e7eb;border-radius:8px;padding:10px 6px;text-align:center;">
+          <div style="font-size:11px;color:#6b7280;">DNS 命中 Shopify</div>
+          <div style="font-size:18px;font-weight:700;color:#111827;margin-top:3px;">{stats["dns_matched"]:,}</div>
         </td>
-        <td style="background:#ecfdf5;border:1px solid #a7f3d0;border-radius:8px;padding:12px;text-align:center;">
-          <div style="font-size:12px;color:#047857;">验真通过新站</div>
-          <div style="font-size:20px;font-weight:700;color:#065f46;margin-top:4px;">{len(stores)}</div>
+      </tr>
+      <tr>
+        <td style="width:50%;background:#ecfdf5;border:1px solid #a7f3d0;border-radius:8px;padding:10px 6px;text-align:center;">
+          <div style="font-size:11px;color:#047857;">验真通过新站</div>
+          <div style="font-size:18px;font-weight:700;color:#065f46;margin-top:3px;">{len(stores)}</div>
         </td>
-        <td style="background:#fef2f2;border:1px solid #fecaca;border-radius:8px;padding:12px;text-align:center;">
-          <div style="font-size:12px;color:#b91c1c;">高意向 / 装像素</div>
-          <div style="font-size:20px;font-weight:700;color:#991b1b;margin-top:4px;">{high_intent} / {with_pixels}</div>
+        <td style="width:50%;background:#fef2f2;border:1px solid #fecaca;border-radius:8px;padding:10px 6px;text-align:center;">
+          <div style="font-size:11px;color:#b91c1c;">高意向 / 装像素</div>
+          <div style="font-size:18px;font-weight:700;color:#991b1b;margin-top:3px;">{high_intent} / {with_pixels}</div>
         </td>
       </tr>
     </table>
-    {table_section}
-    <p style="margin:18px 0 0 0;font-size:12px;color:#9ca3af;">
+    {list_section}
+    <p style="margin:14px 0 0 0;font-size:12px;color:#9ca3af;line-height:1.5;">
       本邮件由 shopify-daily-monitor 自动发送。未上线的候选域名不会写入历史去重列表，将在后续回溯窗口自动复检。
     </p>
   </div>
