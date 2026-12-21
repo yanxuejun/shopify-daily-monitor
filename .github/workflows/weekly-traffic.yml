@@ -1,0 +1,79 @@
+name: Weekly Shopify Traffic Report
+
+on:
+  schedule:
+    # 每周日 UTC 12:00 运行（即北京时间每周日 20:00）
+    - cron: '0 12 * * 0'
+  workflow_dispatch:
+    inputs:
+      dry_run:
+        description: '试运行（仅生成 CSV，不写入 SQLite 也不发邮件）'
+        required: false
+        type: boolean
+        default: false
+
+permissions:
+  contents: write
+
+jobs:
+  weekly-traffic:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Python 3.11
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+          cache: 'pip'
+
+      - name: Install Python dependencies
+        run: |
+          python -m pip install --upgrade pip
+          pip install -r requirements.txt
+
+      - name: Run weekly traffic report
+        env:
+          RESEND_API_KEY: ${{ secrets.RESEND_API_KEY }}
+          RESEND_FROM: ${{ secrets.RESEND_FROM || vars.RESEND_FROM || '' }}
+          SMTP_HOST: ${{ secrets.SMTP_HOST }}
+          SMTP_PORT: ${{ secrets.SMTP_PORT }}
+          SMTP_USER: ${{ secrets.SMTP_USER }}
+          SMTP_PASS: ${{ secrets.SMTP_PASS }}
+          EMAIL_TO: ${{ secrets.EMAIL_TO }}
+          EMAIL_FROM: ${{ secrets.EMAIL_FROM }}
+          HTTP_CONCURRENCY: ${{ vars.HTTP_CONCURRENCY || '20' }}
+          DRY_RUN: ${{ inputs.dry_run || false }}
+        run: |
+          ARGS=""
+          if [ "${DRY_RUN}" = "true" ]; then
+            ARGS="--dry-run"
+          fi
+          python weekly_traffic.py ${ARGS}
+
+      - name: Upload weekly traffic CSV and SQLite artifacts
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: shopify-weekly-traffic-${{ github.run_id }}
+          path: |
+            output/weekly_traffic_*.csv
+            data/shopify_stores.db
+          if-no-files-found: ignore
+          retention-days: 30
+
+      - name: Commit updated SQLite and weekly report
+        if: ${{ inputs.dry_run != true }}
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add data/ output/
+          if git diff --cached --quiet; then
+            echo "没有需要提交的新流量快照或报告文件。"
+          else
+            git commit -m "chore: update weekly traffic report and sqlite snapshots"
+            git push
+          fi
