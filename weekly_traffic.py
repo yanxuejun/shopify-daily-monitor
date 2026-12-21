@@ -66,6 +66,7 @@ DEFAULT_HEADERS = {
 TRANCO_URL = "https://tranco-list.eu/top-1m.csv.zip"
 CRUX_URL = "https://raw.githubusercontent.com/zakird/crux-top-lists/main/data/global/current.csv.gz"
 MAJESTIC_URL = "https://downloads.majestic.com/majestic_million.csv"
+CRUX_API_URL = "https://chromeuxreport.googleapis.com/v1/records:queryRecord"
 
 PIXEL_RULES: dict[str, tuple[str, ...]] = {
     "Meta": ("connect.facebook.net", "fbq("),
@@ -106,13 +107,15 @@ DEMO_PRODUCT_KEYWORDS = (
     "dummy product",
 )
 
-TIER_RANKED = "🚀 已上流量榜"
+TIER_RANKED = "🚀 已上百万榜"
+TIER_CRUX_ACTIVE = "📈 真实起量(CrUX)"
 TIER_GROWING = "🔥 投流/增长中"
 TIER_ALIVE = "🟢 正常在线"
 TIER_DEAD = "⚪ 疑似停运"
 
 TIER_PRIORITY = {
-    TIER_RANKED: 4,
+    TIER_RANKED: 5,
+    TIER_CRUX_ACTIVE: 4,
     TIER_GROWING: 3,
     TIER_ALIVE: 2,
     TIER_DEAD: 1,
@@ -145,6 +148,7 @@ class PrevCheck:
     tranco_rank: int | None
     crux_rank: int | None
     majestic_rank: int | None
+    crux_api_hit: bool
     current_product_count: int
     current_pixels: list[str]
 
@@ -152,12 +156,19 @@ class PrevCheck:
 @dataclass
 class TrafficResult:
     store: StoreRecord
+    final_host: str = ""
     is_alive: bool = False
     http_status: int = 0
     tranco_rank: int | None = None
     crux_rank: int | None = None
     majestic_rank: int | None = None
     majestic_ref_subnets: int | None = None
+    crux_api_hit: bool = False
+    crux_origin: str = ""
+    crux_phone_pct: float | None = None
+    crux_desktop_pct: float | None = None
+    crux_tablet_pct: float | None = None
+    crux_lcp_p75: int | None = None
     traffic_tier: str = TIER_DEAD
     estimated_traffic: str = "无（疑似停运/密码锁定）"
     traffic_score: int = 0
@@ -246,6 +257,12 @@ def ensure_traffic_table(conn: sqlite3.Connection) -> None:
             crux_rank INTEGER,
             majestic_rank INTEGER,
             majestic_ref_subnets INTEGER,
+            crux_api_hit INTEGER DEFAULT 0,
+            crux_origin TEXT,
+            crux_phone_pct REAL,
+            crux_desktop_pct REAL,
+            crux_tablet_pct REAL,
+            crux_lcp_p75 INTEGER,
             traffic_tier TEXT,
             estimated_traffic TEXT,
             traffic_score INTEGER DEFAULT 0,
@@ -260,6 +277,23 @@ def ensure_traffic_table(conn: sqlite3.Connection) -> None:
         )
         """
     )
+    # 兼容旧版表结构：幂等补齐新增 CrUX API 字段
+    existing_cols = {
+        row[1] for row in conn.execute("PRAGMA table_info(weekly_traffic_checks)").fetchall()
+    }
+    new_cols = {
+        "crux_api_hit": "INTEGER DEFAULT 0",
+        "crux_origin": "TEXT",
+        "crux_phone_pct": "REAL",
+        "crux_desktop_pct": "REAL",
+        "crux_tablet_pct": "REAL",
+        "crux_lcp_p75": "INTEGER",
+    }
+    for col_name, col_type in new_cols.items():
+        if col_name not in existing_cols:
+            conn.execute(
+                f"ALTER TABLE weekly_traffic_checks ADD COLUMN {col_name} {col_type}"
+            )
     conn.execute(
         "CREATE INDEX IF NOT EXISTS idx_traffic_date ON weekly_traffic_checks(check_date)"
     )
@@ -321,10 +355,14 @@ def load_stores_and_prev(
             "SELECT name FROM sqlite_master WHERE type='table' AND name='weekly_traffic_checks'"
         )
         if cur_wt.fetchone():
+            cols = {
+                r[1] for r in conn.execute("PRAGMA table_info(weekly_traffic_checks)").fetchall()
+            }
+            crux_hit_expr = "w.crux_api_hit" if "crux_api_hit" in cols else "0"
             prev_rows = conn.execute(
-                """
+                f"""
                 SELECT w.domain, w.check_date, w.tranco_rank, w.crux_rank,
-                       w.majestic_rank, w.current_product_count, w.current_pixels
+                       w.majestic_rank, {crux_hit_expr}, w.current_product_count, w.current_pixels
                 FROM weekly_traffic_checks w
                 INNER JOIN (
                     SELECT domain, MAX(check_date) AS max_date
@@ -344,8 +382,9 @@ def load_stores_and_prev(
                         tranco_rank=int(prow[2]) if prow[2] is not None else None,
                         crux_rank=int(prow[3]) if prow[3] is not None else None,
                         majestic_rank=int(prow[4]) if prow[4] is not None else None,
-                        current_product_count=int(prow[5] or 0),
-                        current_pixels=split_csv_list(prow[6]),
+                        crux_api_hit=bool(prow[5]),
+                        current_product_count=int(prow[6] or 0),
+                        current_pixels=split_csv_list(prow[7]),
                     )
     finally:
         conn.close()
@@ -546,6 +585,9 @@ def _classify_traffic_and_score(res: TrafficResult, prev: PrevCheck | None) -> N
             res.estimated_traffic = "起步流量（预估月访客 2千–1万）"
         else:
             res.estimated_traffic = "初期自然流量（预估月访客 数百–2千，已入 Chrome 榜）"
+    elif res.crux_api_hit:
+        res.traffic_tier = TIER_CRUX_ACTIVE
+        res.estimated_traffic = "真实起量（已入 Chrome 28天真实访问库，预估月访客数百–数千+）"
     elif res.is_alive and (
         res.current_pixels or res.review_apps or res.product_delta >= 3
     ):
@@ -575,6 +617,8 @@ def _classify_traffic_and_score(res: TrafficResult, prev: PrevCheck | None) -> N
             score += 25
     elif res.majestic_rank is not None:
         score += 30
+    elif res.crux_api_hit:
+        score += 30
     if res.majestic_rank is not None and res.majestic_ref_subnets:
         if res.majestic_ref_subnets >= 20:
             score += 10
@@ -595,15 +639,19 @@ def _classify_traffic_and_score(res: TrafficResult, prev: PrevCheck | None) -> N
             x is not None for x in (prev.tranco_rank, prev.crux_rank, prev.majestic_rank)
         )
         if has_any_rank and not prev_ranked:
-            notes.append("本周新上榜")
+            notes.append("本周新上百万榜")
         elif res.tranco_rank and prev.tranco_rank and res.tranco_rank < prev.tranco_rank:
             notes.append(f"Tranco ↑{prev.tranco_rank - res.tranco_rank:,}")
         elif res.crux_rank and prev.crux_rank and res.crux_rank < prev.crux_rank:
             notes.append(f"CrUX 升至 {_format_rank(res.crux_rank)}")
+        if res.crux_api_hit and not prev.crux_api_hit:
+            notes.append("本周首次进入Chrome真实访问库")
         if res.current_product_count > prev.current_product_count:
             notes.append(
                 f"较上周商品 +{res.current_product_count - prev.current_product_count}"
             )
+    if res.crux_phone_pct is not None and res.crux_phone_pct >= 75.0:
+        notes.append("移动端流量占比高（偏社媒投流）")
     if res.new_pixels:
         notes.append(f"新装像素: {'/'.join(res.new_pixels)}")
     if res.review_apps:
@@ -647,6 +695,7 @@ async def _check_single_store(
                 if resp.status == 200 and not is_password_page:
                     res.is_alive = True
                     final_host = (parsed.hostname or store.domain).lower().rstrip(".")
+                    res.final_host = final_host
                     body = await resp.text(encoding="utf-8", errors="ignore")
                     body_lower = body.lower()
                     res.current_pixels = _detect_markers(body_lower, PIXEL_RULES)
@@ -691,6 +740,136 @@ async def _check_single_store(
     return res
 
 
+async def query_crux_api_for_results(
+    results: list[TrafficResult], api_key: str
+) -> None:
+    """使用免费 Google Chrome UX Report API 单域查询是否具备 28 天真实 Chrome 访问记录。"""
+    key = (api_key or "").strip()
+    if not key or not results:
+        log("未配置 CRUX_API_KEY，跳过 CrUX API 单域名真实访问检测。")
+        return
+
+    log(f"开始通过 CrUX API 检测 {len(results)} 个独立站的真实 Chrome 访问记录...")
+    url = f"{CRUX_API_URL}?key={key}"
+    pace_lock = asyncio.Lock()
+    last_call = 0.0
+    min_interval = 0.45  # 安全低于 150 QPM 免费限额
+    abort_event = asyncio.Event()
+    hits = 0
+    queried = 0
+    errors = 0
+
+    async def paced_post(
+        session: aiohttp.ClientSession, origin: str
+    ) -> tuple[int, dict[str, object] | None, str]:
+        nonlocal last_call
+        for attempt in range(2):
+            if abort_event.is_set():
+                return 0, None, "aborted"
+            async with pace_lock:
+                now = asyncio.get_running_loop().time()
+                wait_for = min_interval - (now - last_call)
+                if wait_for > 0:
+                    await asyncio.sleep(wait_for)
+                last_call = asyncio.get_running_loop().time()
+            try:
+                async with session.post(
+                    url,
+                    json={
+                        "origin": origin,
+                        "metrics": ["form_factors", "largest_contentful_paint"],
+                    },
+                ) as resp:
+                    if resp.status == 200:
+                        data = await resp.json(content_type=None)
+                        return 200, data if isinstance(data, dict) else None, ""
+                    if resp.status == 404:
+                        return 404, None, ""
+                    err_text = await resp.text(encoding="utf-8", errors="ignore")
+                    if resp.status == 429 and attempt == 0:
+                        log("CrUX API 触发 429 限流，等待 5 秒后重试一次...")
+                        await asyncio.sleep(5)
+                        continue
+                    return resp.status, None, err_text[:300]
+            except Exception as exc:
+                return 0, None, str(exc)[:200]
+        return 429, None, "rate limited after retry"
+
+    sem = asyncio.Semaphore(3)
+    timeout = aiohttp.ClientTimeout(total=15)
+
+    async def check_one(session: aiohttp.ClientSession, r: TrafficResult) -> None:
+        nonlocal hits, queried, errors
+        if abort_event.is_set():
+            return
+        async with sem:
+            primary_host = (r.final_host or r.store.domain).lower().rstrip(".")
+            alt_host = (
+                primary_host[4:]
+                if primary_host.startswith("www.")
+                else f"www.{primary_host}"
+            )
+            candidates = [f"https://{primary_host}"]
+            if alt_host != primary_host:
+                candidates.append(f"https://{alt_host}")
+
+            for origin in candidates:
+                if abort_event.is_set():
+                    return
+                status, data, err_text = await paced_post(session, origin)
+                queried += 1
+                if status == 200 and data:
+                    metrics = (data.get("record") or {}).get("metrics") or {}
+                    fractions = (metrics.get("form_factors") or {}).get("fractions") or {}
+                    r.crux_api_hit = True
+                    r.crux_origin = origin
+                    if isinstance(fractions.get("phone"), (int, float)):
+                        r.crux_phone_pct = round(float(fractions["phone"]) * 100, 1)
+                    if isinstance(fractions.get("desktop"), (int, float)):
+                        r.crux_desktop_pct = round(float(fractions["desktop"]) * 100, 1)
+                    if isinstance(fractions.get("tablet"), (int, float)):
+                        r.crux_tablet_pct = round(float(fractions["tablet"]) * 100, 1)
+                    lcp_p75 = ((metrics.get("largest_contentful_paint") or {}).get("percentiles") or {}).get("p75")
+                    if isinstance(lcp_p75, (int, float)):
+                        r.crux_lcp_p75 = int(lcp_p75)
+                    hits += 1
+                    return
+                if status == 404:
+                    continue
+                if status in (401, 403):
+                    errors += 1
+                    log(f"CrUX API 认证/权限错误 (HTTP {status})，停止后续 CrUX 查询: {err_text}")
+                    abort_event.set()
+                    return
+                if status != 0:
+                    errors += 1
+                    log(f"CrUX API 查询异常 ({origin}, HTTP {status}): {err_text}")
+                break
+
+    async with aiohttp.ClientSession(timeout=timeout) as session:
+        await asyncio.gather(*(check_one(session, r) for r in results), return_exceptions=True)
+
+    log(f"CrUX API 检测完成 | 请求次数={queried} | 命中真实访问={hits} | 异常={errors}")
+
+
+def sort_traffic_results(results: list[TrafficResult]) -> list[TrafficResult]:
+    def sort_key(r: TrafficResult) -> tuple[int, int, int, int, int]:
+        best_rank = min(
+            [x for x in (r.tranco_rank, r.crux_rank, r.majestic_rank) if x is not None],
+            default=999_999_999,
+        )
+        return (
+            TIER_PRIORITY.get(r.traffic_tier, 0),
+            r.traffic_score,
+            -best_rank,
+            len(r.current_pixels),
+            r.current_product_count,
+        )
+
+    results.sort(key=sort_key, reverse=True)
+    return results
+
+
 async def check_all_stores(
     stores: list[StoreRecord],
     tranco_matches: dict[str, int],
@@ -698,6 +877,7 @@ async def check_all_stores(
     majestic_matches: dict[str, tuple[int, int]],
     prev_map: dict[str, PrevCheck],
     concurrency: int,
+    crux_api_key: str = "",
 ) -> list[TrafficResult]:
     if not stores:
         return []
@@ -722,21 +902,12 @@ async def check_all_stores(
 
     valid = [r for r in results if isinstance(r, TrafficResult)]
 
-    def sort_key(r: TrafficResult) -> tuple[int, int, int, int, int]:
-        best_rank = min(
-            [x for x in (r.tranco_rank, r.crux_rank, r.majestic_rank) if x is not None],
-            default=999_999_999,
-        )
-        return (
-            TIER_PRIORITY.get(r.traffic_tier, 0),
-            r.traffic_score,
-            -best_rank,
-            len(r.current_pixels),
-            r.current_product_count,
-        )
+    if crux_api_key:
+        await query_crux_api_for_results(valid, crux_api_key)
+        for r in valid:
+            _classify_traffic_and_score(r, prev_map.get(r.store.domain))
 
-    valid.sort(key=sort_key, reverse=True)
-    return valid
+    return sort_traffic_results(valid)
 
 
 # ---------------------------------------------------------------------------
@@ -759,10 +930,12 @@ def save_results_to_sqlite(
                 INSERT OR REPLACE INTO weekly_traffic_checks (
                     check_date, checked_at, domain, is_alive, http_status,
                     tranco_rank, crux_rank, majestic_rank, majestic_ref_subnets,
+                    crux_api_hit, crux_origin, crux_phone_pct, crux_desktop_pct,
+                    crux_tablet_pct, crux_lcp_p75,
                     traffic_tier, estimated_traffic, traffic_score,
                     current_product_count, product_delta, latest_product_update,
                     current_pixels, new_pixels, review_apps, notes
-                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                 """,
                 (
                     check_date,
@@ -774,6 +947,12 @@ def save_results_to_sqlite(
                     r.crux_rank,
                     r.majestic_rank,
                     r.majestic_ref_subnets,
+                    1 if r.crux_api_hit else 0,
+                    r.crux_origin,
+                    r.crux_phone_pct,
+                    r.crux_desktop_pct,
+                    r.crux_tablet_pct,
+                    r.crux_lcp_p75,
                     r.traffic_tier,
                     r.estimated_traffic,
                     r.traffic_score,
@@ -810,6 +989,11 @@ def save_csv(results: list[TrafficResult], csv_path: Path) -> None:
                 "CrUX排名桶",
                 "Majestic排名",
                 "外链子网数",
+                "CrUX真实访问",
+                "手机端占比%",
+                "桌面端占比%",
+                "CrUX匹配Origin",
+                "LCP_p75_ms",
                 "主营品类",
                 "品牌国家",
                 "面向市场",
@@ -838,6 +1022,11 @@ def save_csv(results: list[TrafficResult], csv_path: Path) -> None:
                     _format_rank(r.crux_rank),
                     r.majestic_rank if r.majestic_rank is not None else "-",
                     r.majestic_ref_subnets if r.majestic_ref_subnets is not None else "-",
+                    "是" if r.crux_api_hit else "否",
+                    f"{r.crux_phone_pct:.1f}" if r.crux_phone_pct is not None else "-",
+                    f"{r.crux_desktop_pct:.1f}" if r.crux_desktop_pct is not None else "-",
+                    r.crux_origin or "-",
+                    r.crux_lcp_p75 if r.crux_lcp_p75 is not None else "-",
                     r.store.category,
                     r.store.brand_country,
                     r.store.target_market,
@@ -862,6 +1051,8 @@ def save_csv(results: list[TrafficResult], csv_path: Path) -> None:
 def _render_card(idx: int, r: TrafficResult) -> str:
     if r.traffic_tier == TIER_RANKED:
         badge_bg, badge_fg = "#eff6ff", "#1d4ed8"
+    elif r.traffic_tier == TIER_CRUX_ACTIVE:
+        badge_bg, badge_fg = "#f0fdfa", "#0f766e"
     elif r.traffic_tier == TIER_GROWING:
         badge_bg, badge_fg = "#fef2f2", "#b91c1c"
     elif r.traffic_tier == TIER_ALIVE:
@@ -883,6 +1074,22 @@ def _render_card(idx: int, r: TrafficResult) -> str:
         if rank_parts
         else ""
     )
+
+    crux_line = ""
+    if r.crux_api_hit:
+        device_parts: list[str] = []
+        if r.crux_phone_pct is not None:
+            device_parts.append(f"手机 {r.crux_phone_pct:.1f}%")
+        if r.crux_desktop_pct is not None:
+            device_parts.append(f"电脑 {r.crux_desktop_pct:.1f}%")
+        if r.crux_tablet_pct is not None and r.crux_tablet_pct >= 1.0:
+            device_parts.append(f"平板 {r.crux_tablet_pct:.1f}%")
+        device_txt = f" · {' / '.join(device_parts)}" if device_parts else ""
+        lcp_txt = f" · LCP {r.crux_lcp_p75}ms" if r.crux_lcp_p75 is not None else ""
+        crux_line = (
+            f'<div style="font-size:12px;color:#0f766e;margin-top:4px;word-break:break-word;">'
+            f'Chrome 真实访客达标{html.escape(device_txt)}{html.escape(lcp_txt)}</div>'
+        )
 
     badges_list = [
         f'<span style="display:inline-block;background:#eef2ff;color:#3730a3;'
@@ -928,6 +1135,7 @@ def _render_card(idx: int, r: TrafficResult) -> str:
         {html.escape(r.estimated_traffic)}
       </div>
       {rank_line}
+      {crux_line}
       <div style="font-size:12px;color:#4b5563;margin-top:5px;line-height:1.4;word-break:break-word;overflow-wrap:anywhere;">
         {html.escape(r.store.category)} · {html.escape(r.store.brand_country)} · 商品 {r.current_product_count} 件{html.escape(delta_str)}{html.escape(update_str)}
       </div>
@@ -939,11 +1147,12 @@ def _render_card(idx: int, r: TrafficResult) -> str:
 
 def _build_email_html(check_date: str, results: list[TrafficResult]) -> str:
     ranked = [r for r in results if r.traffic_tier == TIER_RANKED]
+    crux_active = [r for r in results if r.traffic_tier == TIER_CRUX_ACTIVE]
     growing = [r for r in results if r.traffic_tier == TIER_GROWING]
     alive = [r for r in results if r.traffic_tier == TIER_ALIVE]
     dead = [r for r in results if r.traffic_tier == TIER_DEAD]
 
-    highlighted = ranked + growing
+    highlighted = ranked + crux_active + growing
     shown_cards = highlighted[:50]
     cards_html = "".join(_render_card(i, r) for i, r in enumerate(shown_cards, start=1))
 
@@ -956,13 +1165,13 @@ def _build_email_html(check_date: str, results: list[TrafficResult]) -> str:
         )
         highlight_section = (
             f'<h3 style="margin:16px 0 10px 0;font-size:15px;color:#111827;">'
-            f'重点关注：{TIER_RANKED}（{len(ranked)}） &amp; {TIER_GROWING}（{len(growing)}）</h3>'
+            f'重点关注：百万榜（{len(ranked)}） / CrUX起量（{len(crux_active)}） / 投流增长（{len(growing)}）</h3>'
             f'{cards_html}{overflow_note}'
         )
     else:
         highlight_section = """
         <div style="padding:16px 14px;text-align:center;background:#f9fafb;border:1px solid #e5e7eb;border-radius:8px;color:#6b7280;font-size:13px;line-height:1.5;margin-top:10px;">
-          本周库内站点暂未进入全球公开流量榜，也暂无新增投流/评论插件信号。刚上线的新独立站通常需要 1–4 周沉淀流量后才会陆续入榜。
+          本周库内站点暂未进入全球公开流量榜或 Chrome 28天真实访问库，也暂无新增投流/评论插件信号。刚上线的新独立站通常需要 1–4 周沉淀流量后才会陆续达标。
         </div>
         """
 
@@ -1007,7 +1216,7 @@ def _build_email_html(check_date: str, results: list[TrafficResult]) -> str:
   <div style="max-width:640px;width:100%;margin:0 auto;background:#ffffff;border-radius:10px;padding:16px;box-sizing:border-box;box-shadow:0 1px 3px rgba(0,0,0,0.08);">
     <h2 style="margin:0 0 6px 0;font-size:18px;line-height:1.35;color:#111827;">Shopify 独立站每周流量追踪报告（{html.escape(check_date)}）</h2>
     <p style="margin:0 0 14px 0;color:#6b7280;font-size:12px;line-height:1.5;">
-      数据源：Tranco Top 1M、Google CrUX 真实用户榜、Majestic Million 外链榜，叠加实时像素/评论插件/商品变化检测。完整明细见附件 CSV。
+      数据源：Tranco Top 1M、Google CrUX 榜与单域 API（覆盖 1500万+ 真实访问站）、Majestic 外链榜，叠加像素/评论插件/商品变化检测。完整明细见附件 CSV。
     </p>
     <table style="width:100%;table-layout:fixed;border-collapse:separate;border-spacing:6px;margin:0 0 12px 0;">
       <tr>
@@ -1016,8 +1225,8 @@ def _build_email_html(check_date: str, results: list[TrafficResult]) -> str:
           <div style="font-size:18px;font-weight:700;color:#111827;margin-top:3px;">{len(results)}</div>
         </td>
         <td style="width:50%;background:#eff6ff;border:1px solid #bfdbfe;border-radius:8px;padding:10px 6px;text-align:center;">
-          <div style="font-size:11px;color:#1d4ed8;">🚀 已上流量榜</div>
-          <div style="font-size:18px;font-weight:700;color:#1e40af;margin-top:3px;">{len(ranked)}</div>
+          <div style="font-size:11px;color:#1d4ed8;">🚀 百万榜 / 📈 CrUX起量</div>
+          <div style="font-size:18px;font-weight:700;color:#1e40af;margin-top:3px;">{len(ranked)} / {len(crux_active)}</div>
         </td>
       </tr>
       <tr>
@@ -1044,14 +1253,15 @@ def _build_email_html(check_date: str, results: list[TrafficResult]) -> str:
 
 def _build_email_text(check_date: str, results: list[TrafficResult]) -> str:
     ranked = [r for r in results if r.traffic_tier == TIER_RANKED]
+    crux_active = [r for r in results if r.traffic_tier == TIER_CRUX_ACTIVE]
     growing = [r for r in results if r.traffic_tier == TIER_GROWING]
     dead = [r for r in results if r.traffic_tier == TIER_DEAD]
     lines = [
         f"Shopify 独立站每周流量追踪报告 ({check_date})",
-        f"总站点: {len(results)} | 已上流量榜: {len(ranked)} | 投流/增长中: {len(growing)} | 疑似停运: {len(dead)}",
+        f"总站点: {len(results)} | 百万榜: {len(ranked)} | CrUX起量: {len(crux_active)} | 投流/增长中: {len(growing)} | 疑似停运: {len(dead)}",
         "-" * 60,
     ]
-    for idx, r in enumerate((ranked + growing)[:50], start=1):
+    for idx, r in enumerate((ranked + crux_active + growing)[:50], start=1):
         lines.append(
             f"{idx}. [{r.traffic_tier} {r.traffic_score}分] {r.store.url} | {r.estimated_traffic} | 商品:{r.current_product_count} | {r.notes}"
         )
@@ -1074,10 +1284,11 @@ async def send_email(
         return
 
     ranked_count = sum(1 for r in results if r.traffic_tier == TIER_RANKED)
+    crux_count = sum(1 for r in results if r.traffic_tier == TIER_CRUX_ACTIVE)
     growing_count = sum(1 for r in results if r.traffic_tier == TIER_GROWING)
     subject = (
         f"[Shopify流量周报] {check_date} 共 {len(results)} 站"
-        f"（上榜 {ranked_count} / 增长 {growing_count}）"
+        f"（百万榜 {ranked_count} / CrUX起量 {crux_count} / 增长 {growing_count}）"
     )
     text_body = _build_email_text(check_date, results)
     html_body = _build_email_html(check_date, results)
@@ -1210,6 +1421,7 @@ async def async_main() -> None:
     tranco_matches, crux_matches, majestic_matches = await fetch_ranking_matches(
         target_domains
     )
+    crux_api_key = (os.getenv("CRUX_API_KEY") or "").strip()
     results = await check_all_stores(
         stores=stores,
         tranco_matches=tranco_matches,
@@ -1217,14 +1429,16 @@ async def async_main() -> None:
         majestic_matches=majestic_matches,
         prev_map=prev_map,
         concurrency=http_concurrency,
+        crux_api_key=crux_api_key,
     )
 
     ranked_n = sum(1 for r in results if r.traffic_tier == TIER_RANKED)
+    crux_n = sum(1 for r in results if r.traffic_tier == TIER_CRUX_ACTIVE)
     growing_n = sum(1 for r in results if r.traffic_tier == TIER_GROWING)
     alive_n = sum(1 for r in results if r.traffic_tier == TIER_ALIVE)
     dead_n = sum(1 for r in results if r.traffic_tier == TIER_DEAD)
     log(
-        f"检测完成 | 上榜={ranked_n} | 投流/增长={growing_n} | 正常在线={alive_n} | 疑似停运={dead_n}"
+        f"检测完成 | 百万榜={ranked_n} | CrUX起量={crux_n} | 投流/增长={growing_n} | 正常在线={alive_n} | 疑似停运={dead_n}"
     )
 
     save_csv(results, csv_path)

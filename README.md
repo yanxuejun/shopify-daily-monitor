@@ -115,7 +115,7 @@
 
 - **`stores`**：`discovered_date`、`discovered_at`、`domain`（唯一）、`url`、`title`、`description`、`category`、`product_summary`、`brand_country`、`target_market`、`commentary`、`language`、`currency`、`product_count`、`products_with_images`、`products_source`、`price_range`、`pixels`、`has_policy`、`has_domain_email`、`score`、`tier`、`sample_products`、`product_types`。
 - **`daily_runs`**：`run_date`、`ran_at`、`lookback_days`、`scanned_count`、`dns_matched_count`、`verified_count`、`high_intent_count`。
-- **`weekly_traffic_checks`**：`check_date`、`checked_at`、`domain`、`is_alive`、`http_status`、`tranco_rank`、`crux_rank`、`majestic_rank`、`majestic_ref_subnets`、`traffic_tier`、`estimated_traffic`、`traffic_score`、`current_product_count`、`product_delta`、`latest_product_update`、`current_pixels`、`new_pixels`、`review_apps`、`notes`（`(check_date, domain)` 唯一）。
+- **`weekly_traffic_checks`**：`check_date`、`checked_at`、`domain`、`is_alive`、`http_status`、`tranco_rank`、`crux_rank`、`majestic_rank`、`majestic_ref_subnets`、`crux_api_hit`、`crux_origin`、`crux_phone_pct`、`crux_desktop_pct`、`crux_tablet_pct`、`crux_lcp_p75`、`traffic_tier`、`estimated_traffic`、`traffic_score`、`current_product_count`、`product_delta`、`latest_product_update`、`current_pixels`、`new_pixels`、`review_apps`、`notes`（`(check_date, domain)` 唯一）。
 
 常用查询示例（可用 DB Browser for SQLite 或 `sqlite3` CLI 打开）：
 
@@ -133,10 +133,10 @@ FROM stores
 GROUP BY category, brand_country
 ORDER BY cnt DESC;
 
--- 查询已进入全球流量榜或活跃增长的独立站
-SELECT check_date, domain, traffic_tier, estimated_traffic, tranco_rank, crux_rank, majestic_rank, traffic_score, notes
+-- 查询已进入全球流量榜、CrUX 真实访问库或活跃增长的独立站
+SELECT check_date, domain, traffic_tier, estimated_traffic, crux_api_hit, crux_phone_pct, tranco_rank, traffic_score, notes
 FROM weekly_traffic_checks
-WHERE traffic_tier IN ('🚀 已上流量榜', '🔥 投流/增长中')
+WHERE traffic_tier IN ('🚀 已上百万榜', '📈 真实起量(CrUX)', '🔥 投流/增长中')
 ORDER BY check_date DESC, traffic_score DESC;
 ```
 
@@ -148,10 +148,12 @@ ORDER BY check_date DESC, traffic_score DESC;
 
 - **3 个免费全球流量/热度榜单**（流式匹配，不占用大内存、无需 API Key）：
   - **Tranco Top 1M**：综合多源流量热度排名；
-  - **Google CrUX Top Lists**：Chrome 真实用户访问量分桶（`1K`～`10M`）；
+  - **Google CrUX Top Lists**：Chrome 真实用户访问量分桶（`1K`～`1M`）；
   - **Majestic Million**：独立外链子网数与权威度排名。
+- **Chrome UX Report (CrUX) API 单域名检测（突破 Top 1M 限制）**：
+  - 在 GitHub Secrets 配置免费的 `CRUX_API_KEY` 后，会额外逐站查询 Google 官方 CrUX API（覆盖约 **1500 万+** 真实 Chrome 访问域名，免费额度 150 次/分钟），并返回 **手机/电脑/平板真实访问占比** 与 LCP 性能指标。
 - **实时活跃度与增长检测**：检查存活状态 / 密码锁定页、广告像素新增变化、评论插件（Judge.me / Loox / Yotpo / Okendo / Stamped / Trustpilot 等真实出单代理信号）、商品数量增减及最新上新日期。
-- **四级分类**：`🚀 已上流量榜`、`🔥 投流/增长中`、`🟢 正常在线`、`⚪ 疑似停运`。
+- **五级分类**：`🚀 已上百万榜`、`📈 真实起量(CrUX)`、`🔥 投流/增长中`、`🟢 正常在线`、`⚪ 疑似停运`。
 
 > 也可在 GitHub Actions → **Weekly Shopify Traffic Report** → **Run workflow** 手动触发（支持 `dry_run` 试跑）。
 

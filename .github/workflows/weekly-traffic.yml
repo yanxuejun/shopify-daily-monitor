@@ -45,6 +45,7 @@ jobs:
           SMTP_PASS: ${{ secrets.SMTP_PASS }}
           EMAIL_TO: ${{ secrets.EMAIL_TO }}
           EMAIL_FROM: ${{ secrets.EMAIL_FROM }}
+          CRUX_API_KEY: ${{ secrets.CRUX_API_KEY }}
           HTTP_CONCURRENCY: ${{ vars.HTTP_CONCURRENCY || '20' }}
           DRY_RUN: ${{ inputs.dry_run || false }}
         run: |
