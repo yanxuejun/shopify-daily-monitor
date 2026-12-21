@@ -50,6 +50,7 @@ BASE_DIR = Path(__file__).resolve().parent
 DATA_DIR = BASE_DIR / "data"
 OUTPUT_DIR = BASE_DIR / "output"
 DB_FILE = DATA_DIR / "shopify_stores.db"
+SEEN_FILE = DATA_DIR / "seen_domains.txt"
 
 BROWSER_UA = (
     "Mozilla/5.0 (Windows NT 10.0; Win64; x64) "
@@ -971,6 +972,129 @@ def save_results_to_sqlite(
     log(f"SQLite weekly_traffic_checks 已写入 {len(results)} 条本周快照")
 
 
+def _ensure_seen_domains(seen_path: Path, domains: list[str]) -> None:
+    if not domains:
+        return
+    existing: set[str] = set()
+    if seen_path.exists():
+        with seen_path.open("r", encoding="utf-8", errors="ignore") as f:
+            for line in f:
+                d = normalize_host(line)
+                if d:
+                    existing.add(d)
+    to_add = sorted({normalize_host(d) for d in domains if normalize_host(d)} - existing)
+    if not to_add:
+        return
+    seen_path.parent.mkdir(parents=True, exist_ok=True)
+    with seen_path.open("a", encoding="utf-8") as f:
+        for d in to_add:
+            f.write(f"{d}\n")
+
+
+def find_and_prune_stale_stores(
+    db_path: Path,
+    consecutive_weeks: int,
+    max_score: int,
+    dry_run: bool,
+) -> list[str]:
+    """剔除连续 N 周无全球榜/CrUX 真实流量且活跃评分 < max_score 的站点，并保留在 seen_domains.txt。"""
+    if consecutive_weeks <= 0 or not db_path.exists():
+        return []
+
+    min_span_days = max(0, (consecutive_weeks - 1) * 7)
+    pruned: list[str] = []
+
+    conn = sqlite3.connect(str(db_path))
+    try:
+        conn.execute("PRAGMA journal_mode=DELETE;")
+        has_stores = conn.execute(
+            "SELECT name FROM sqlite_master WHERE type='table' AND name='stores'"
+        ).fetchone()
+        has_checks = conn.execute(
+            "SELECT name FROM sqlite_master WHERE type='table' AND name='weekly_traffic_checks'"
+        ).fetchone()
+        if not (has_stores and has_checks):
+            return []
+
+        cols = {
+            row[1] for row in conn.execute("PRAGMA table_info(weekly_traffic_checks)").fetchall()
+        }
+        crux_hit_expr = "COALESCE(crux_api_hit, 0)" if "crux_api_hit" in cols else "0"
+        all_domains = [
+            str(r[0] or "").strip()
+            for r in conn.execute("SELECT domain FROM stores").fetchall()
+            if str(r[0] or "").strip()
+        ]
+
+        for domain in all_domains:
+            rows = conn.execute(
+                f"""
+                SELECT check_date, tranco_rank, crux_rank, majestic_rank,
+                       {crux_hit_expr}, COALESCE(traffic_score, 0)
+                FROM weekly_traffic_checks
+                WHERE domain = ?
+                ORDER BY check_date DESC
+                LIMIT ?
+                """,
+                (domain, consecutive_weeks),
+            ).fetchall()
+            if len(rows) < consecutive_weeks:
+                continue
+
+            try:
+                newest_dt = datetime.strptime(str(rows[0][0]), "%Y-%m-%d").date()
+                oldest_dt = datetime.strptime(str(rows[-1][0]), "%Y-%m-%d").date()
+            except ValueError:
+                continue
+            if (newest_dt - oldest_dt).days < min_span_days:
+                continue
+
+            all_stale = True
+            for _, tranco_r, crux_r, maj_r, crux_hit, t_score in rows:
+                has_traffic = (
+                    tranco_r is not None
+                    or crux_r is not None
+                    or maj_r is not None
+                    or int(crux_hit or 0) == 1
+                )
+                if has_traffic or int(t_score or 0) >= max_score:
+                    all_stale = False
+                    break
+
+            if all_stale:
+                pruned.append(domain)
+
+        pruned = sorted(set(pruned))
+        if pruned and not dry_run:
+            # 先确保写入 seen_domains.txt，防止 daily monitor 后续重复收录
+            _ensure_seen_domains(SEEN_FILE, pruned)
+            for domain in pruned:
+                conn.execute("DELETE FROM stores WHERE domain = ?", (domain,))
+                conn.execute(
+                    "DELETE FROM weekly_traffic_checks WHERE domain = ?", (domain,)
+                )
+            conn.commit()
+            conn.execute("VACUUM")
+            log(
+                f"已自动剔除 {len(pruned)} 个低活站点（连续 {consecutive_weeks} 周无流量且评分 < {max_score}）: "
+                + ", ".join(pruned[:20])
+                + (" ..." if len(pruned) > 20 else "")
+            )
+        elif pruned and dry_run:
+            log(
+                f"[dry-run] 命中待剔除站点 {len(pruned)} 个（连续 {consecutive_weeks} 周无流量且评分 < {max_score}，未实际删除）: "
+                + ", ".join(pruned[:20])
+            )
+        else:
+            log(
+                f"自动清理检查完成 | 规则: 连续 {consecutive_weeks} 周(≥{min_span_days}天)无流量且评分 < {max_score} | 剔除=0 个"
+            )
+    finally:
+        conn.close()
+
+    return pruned
+
+
 def save_csv(results: list[TrafficResult], csv_path: Path) -> None:
     csv_path.parent.mkdir(parents=True, exist_ok=True)
     with csv_path.open("w", encoding="utf-8-sig", newline="") as f:
@@ -1145,7 +1269,14 @@ def _render_card(idx: int, r: TrafficResult) -> str:
     """
 
 
-def _build_email_html(check_date: str, results: list[TrafficResult]) -> str:
+def _build_email_html(
+    check_date: str,
+    results: list[TrafficResult],
+    pruned_domains: list[str] | None = None,
+    prune_weeks: int = 5,
+    prune_max_score: int = 30,
+) -> str:
+    pruned_domains = pruned_domains or []
     ranked = [r for r in results if r.traffic_tier == TIER_RANKED]
     crux_active = [r for r in results if r.traffic_tier == TIER_CRUX_ACTIVE]
     growing = [r for r in results if r.traffic_tier == TIER_GROWING]
@@ -1206,6 +1337,17 @@ def _build_email_html(check_date: str, results: list[TrafficResult]) -> str:
         </div>
         """
 
+    pruned_section = ""
+    if pruned_domains:
+        pruned_list = ", ".join(html.escape(d) for d in pruned_domains[:20])
+        more_pruned = f" 等共 {len(pruned_domains)} 个" if len(pruned_domains) > 20 else ""
+        pruned_section = f"""
+        <h3 style="margin:18px 0 6px 0;font-size:14px;color:#6b7280;">🧹 本周自动清理（连续 {prune_weeks} 周无流量且评分 &lt; {prune_max_score}）：共 {len(pruned_domains)} 个</h3>
+        <div style="border:1px solid #e5e7eb;border-radius:8px;padding:10px 12px;background:#f9fafb;font-size:12px;color:#6b7280;line-height:1.5;word-break:break-all;overflow-wrap:anywhere;">
+          {pruned_list}{more_pruned}（已从数据库移除，但保留在去重列表中避免重复收录）
+        </div>
+        """
+
     return f"""<!DOCTYPE html>
 <html lang="zh-CN">
 <head>
@@ -1243,15 +1385,23 @@ def _build_email_html(check_date: str, results: list[TrafficResult]) -> str:
     {highlight_section}
     {alive_section}
     {dead_section}
+    {pruned_section}
     <p style="margin:16px 0 0 0;font-size:12px;color:#9ca3af;line-height:1.5;">
-      提示：全球公开榜单（Tranco/CrUX）通常只覆盖月访客数百至千级以上的站点，数据按月/周滚动更新。本报告每周日北京时间 20:00 自动发送。
+      提示：全球公开榜单（Tranco/CrUX）通常只覆盖月访客数百至千级以上的站点；连续 {prune_weeks} 周无流量且评分 &lt; {prune_max_score} 的站点会自动从数据库剔除。本报告每周日北京时间 20:00 自动发送。
     </p>
   </div>
 </body>
 </html>"""
 
 
-def _build_email_text(check_date: str, results: list[TrafficResult]) -> str:
+def _build_email_text(
+    check_date: str,
+    results: list[TrafficResult],
+    pruned_domains: list[str] | None = None,
+    prune_weeks: int = 5,
+    prune_max_score: int = 30,
+) -> str:
+    pruned_domains = pruned_domains or []
     ranked = [r for r in results if r.traffic_tier == TIER_RANKED]
     crux_active = [r for r in results if r.traffic_tier == TIER_CRUX_ACTIVE]
     growing = [r for r in results if r.traffic_tier == TIER_GROWING]
@@ -1265,14 +1415,27 @@ def _build_email_text(check_date: str, results: list[TrafficResult]) -> str:
         lines.append(
             f"{idx}. [{r.traffic_tier} {r.traffic_score}分] {r.store.url} | {r.estimated_traffic} | 商品:{r.current_product_count} | {r.notes}"
         )
+    if pruned_domains:
+        lines.append("-" * 60)
+        lines.append(
+            f"本周自动清理（连续 {prune_weeks} 周无流量且评分 < {prune_max_score}）: {len(pruned_domains)} 个"
+        )
+        lines.append(", ".join(pruned_domains[:20]))
     lines.append("-" * 60)
     lines.append("完整明细请查看附件 CSV 文件。")
     return "\n".join(lines)
 
 
 async def send_email(
-    check_date: str, results: list[TrafficResult], csv_path: Path, dry_run: bool
+    check_date: str,
+    results: list[TrafficResult],
+    csv_path: Path,
+    dry_run: bool,
+    pruned_domains: list[str] | None = None,
+    prune_weeks: int = 5,
+    prune_max_score: int = 30,
 ) -> None:
+    pruned_domains = pruned_domains or []
     if dry_run:
         log("处于 --dry-run 模式，跳过发送周报邮件。")
         return
@@ -1290,8 +1453,12 @@ async def send_email(
         f"[Shopify流量周报] {check_date} 共 {len(results)} 站"
         f"（百万榜 {ranked_count} / CrUX起量 {crux_count} / 增长 {growing_count}）"
     )
-    text_body = _build_email_text(check_date, results)
-    html_body = _build_email_html(check_date, results)
+    text_body = _build_email_text(
+        check_date, results, pruned_domains, prune_weeks, prune_max_score
+    )
+    html_body = _build_email_html(
+        check_date, results, pruned_domains, prune_weeks, prune_max_score
+    )
 
     resend_api_key = (os.getenv("RESEND_API_KEY") or "").strip()
     if resend_api_key:
@@ -1447,7 +1614,21 @@ async def async_main() -> None:
     else:
         log("处于 --dry-run 模式，不写入 SQLite")
 
-    await send_email(check_date, results, csv_path, args.dry_run)
+    prune_weeks = parse_int(os.getenv("PRUNE_CONSECUTIVE_WEEKS"), 5)
+    prune_max_score = parse_int(os.getenv("PRUNE_MAX_SCORE"), 30)
+    pruned_domains = find_and_prune_stale_stores(
+        DB_FILE, prune_weeks, prune_max_score, args.dry_run
+    )
+
+    await send_email(
+        check_date,
+        results,
+        csv_path,
+        args.dry_run,
+        pruned_domains=pruned_domains,
+        prune_weeks=prune_weeks,
+        prune_max_score=prune_max_score,
+    )
 
 
 def main() -> None:

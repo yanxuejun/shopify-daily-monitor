@@ -154,6 +154,7 @@ ORDER BY check_date DESC, traffic_score DESC;
   - 在 GitHub Secrets 配置免费的 `CRUX_API_KEY` 后，会额外逐站查询 Google 官方 CrUX API（覆盖约 **1500 万+** 真实 Chrome 访问域名，免费额度 150 次/分钟），并返回 **手机/电脑/平板真实访问占比** 与 LCP 性能指标。
 - **实时活跃度与增长检测**：检查存活状态 / 密码锁定页、广告像素新增变化、评论插件（Judge.me / Loox / Yotpo / Okendo / Stamped / Trustpilot 等真实出单代理信号）、商品数量增减及最新上新日期。
 - **五级分类**：`🚀 已上百万榜`、`📈 真实起量(CrUX)`、`🔥 投流/增长中`、`🟢 正常在线`、`⚪ 疑似停运`。
+- **自动瘦身清理规则**：连续 **5 周**（时间跨度 ≥ 28 天，避免手动测试误删）均未进入全球流量榜/CrUX 真实访问库且每周活跃评分 **< 30** 的站点，会自动从 SQLite `stores` 与 `weekly_traffic_checks` 表剔除并 `VACUUM` 压缩；同时保留在 `data/seen_domains.txt` 中，防止后续每日监控重复收录（可通过环境变量 `PRUNE_CONSECUTIVE_WEEKS` / `PRUNE_MAX_SCORE` 调整）。
 
 > 也可在 GitHub Actions → **Weekly Shopify Traffic Report** → **Run workflow** 手动触发（支持 `dry_run` 试跑）。
 

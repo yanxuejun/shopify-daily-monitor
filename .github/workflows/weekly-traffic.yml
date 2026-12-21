@@ -47,6 +47,8 @@ jobs:
           EMAIL_FROM: ${{ secrets.EMAIL_FROM }}
           CRUX_API_KEY: ${{ secrets.CRUX_API_KEY }}
           HTTP_CONCURRENCY: ${{ vars.HTTP_CONCURRENCY || '20' }}
+          PRUNE_CONSECUTIVE_WEEKS: ${{ vars.PRUNE_CONSECUTIVE_WEEKS || '5' }}
+          PRUNE_MAX_SCORE: ${{ vars.PRUNE_MAX_SCORE || '30' }}
           DRY_RUN: ${{ inputs.dry_run || false }}
         run: |
           ARGS=""
