@@ -1,0 +1,21 @@
+# Cloudflare Workers Secrets 本地开发示例（复制为 .dev.vars 后填写，勿提交）
+
+# Resend API Key（发信必填）
+RESEND_API_KEY=
+
+# 收件邮箱，多个用英文逗号分隔
+EMAIL_TO=
+
+# 可选：自定义发件人地址（未验证自定义域名时默认使用 onboarding@resend.dev）
+RESEND_FROM=Shopify Monitor <onboarding@resend.dev>
+
+# 可选：管理接口 Bearer Token（保护 /api/* 手动触发与查询端点）
+ADMIN_TOKEN=
+
+# 可选：Google Chrome UX Report (CrUX) API Key（免费）
+CRUX_API_KEY=
+
+# 可选：兼容 OpenAI 格式的大模型 API Key（用于精炼中文点评）
+LLM_API_KEY=
+LLM_BASE_URL=https://api.openai.com/v1
+LLM_MODEL=gpt-4o-mini

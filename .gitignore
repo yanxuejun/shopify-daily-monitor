@@ -1,4 +1,10 @@
 .env
+.dev.vars
+env.txt
+node_modules/
+.wrangler/
+dist/
+tmp-seed-d1.sql
 __pycache__/
 *.pyc
 .venv/

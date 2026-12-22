@@ -1,0 +1,29 @@
+{
+  "name": "shopify-daily-monitor",
+  "version": "2.0.0",
+  "private": true,
+  "type": "module",
+  "description": "Shopify 每日新增真实独立站监控与每周流量追踪（Cloudflare Workers + Workflows + D1 + R2）",
+  "scripts": {
+    "dev": "wrangler dev",
+    "deploy": "wrangler deploy",
+    "typecheck": "tsc --noEmit",
+    "typecheck:collector": "tsc -p collector/tsconfig.json --noEmit",
+    "test": "vitest run",
+    "collect:daily": "tsx collector/daily.ts",
+    "collect:weekly": "tsx collector/weekly.ts",
+    "db:migrate:local": "wrangler d1 migrations apply shopify-daily-monitor-db --local",
+    "db:migrate:remote": "wrangler d1 migrations apply shopify-daily-monitor-db --remote"
+  },
+  "dependencies": {
+    "fflate": "^0.8.2"
+  },
+  "devDependencies": {
+    "@cloudflare/workers-types": "^4.20250401.0",
+    "@types/node": "^20.17.30",
+    "tsx": "^4.19.3",
+    "typescript": "^5.8.2",
+    "vitest": "^3.1.1",
+    "wrangler": "^4.86.0"
+  }
+}

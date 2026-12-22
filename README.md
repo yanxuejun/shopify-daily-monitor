@@ -1,190 +1,115 @@
-# Shopify 每日新增真实独立站监控（零成本邮件日报版）
+# Shopify 每日新增真实独立站监控（Cloudflare + GitHub Actions 混合架构版）
 
-本工具基于 **GitHub Actions 免费额度 + 公开每日新注册域名源（NRD）+ DNS/HTTP 自动化验真**，每天北京时间 **09:00** 自动扫描新增独立域名，筛选出**真实运营的 Shopify 自定义域名独立站**，并发送 HTML 日报邮件（附带 Excel 可直接打开的 UTF-8-SIG CSV）。
+本项目采用 **零成本、零 429、无状态采集 + 云端存储编排** 的混合架构：
+- **GitHub Actions（极简无状态采集器）**：复用仓库内 TypeScript 核心逻辑，利用 `dnsx` UDP 并发扫描每日新注册域名（NRD），并用 Runner IP 抓取 Shopify 首页与 `/products.json`，**不再向 Git 仓库提交 `.db` / `.csv` 文件**；
+- **Cloudflare Workers + Workflows + D1 + R2（核心后端）**：负责历史数据持久化、去重查询、**三大全球流量榜流式比对**（Tranco Top 1M / Google CrUX / Majestic Million）、可选 CrUX API 单域真实访问检测、可选 LLM 点评精炼、低活站点自动瘦身清理、UTF-8-SIG CSV 归档与 Resend 邮件推送。
 
----
-
-## 一、核心原理与过滤规则
-
-1. **只看独立域名**：
-   - 自动剔除 `*.myshopify.com`、`shopify.com`、`wordpress.com`、`wixsite.com`、`myshoplaza.com`、`myshopline.com` 等免费子域。
-   - 若访问首页最终跳转回 `*.myshopify.com`，也会直接排除。
-2. **双源互补拉取**：
-   - **WhoisDS** 每日免费新注册域名压缩包
-   - **WhoisFreaks** GitHub 免费每日新注册域名 CSV
-3. **DNS 极速初筛**：
-   - 优先使用开源工具 `dnsx`（未安装时自动回退到 `dnspython`）并发探测根域名 `A` 记录（Shopify IP 段 `23.227.32.0/19`）和 `www.` 的 `CNAME` 记录（`*.myshopify.com` / `*.shopify.com`）。
-4. **真实度验真与打分（0–100 分）**：
-   - 排除非 HTTP 200 及 `/password` 密码锁定页；
-   - 校验 Shopify 响应头或页面指纹；
-   - 读取 `/products.json?limit=20`（若受限则回退读取 `/sitemap_products_1.xml`），自动过滤掉 `Snowboard`、`Example T-Shirt` 等默认测试商品；
-   - 检测商业追踪像素：**Meta、Google、TikTok、Klaviyo、Pinterest、Snap**；
-   - 检测合规政策页（退款/隐私/条款/物流）和自定义域名邮箱；
-   - 综合打分（商品数、有图商品、像素数、政策页、域名邮箱、非模板标题）。
-5. **零成本站点分析与点评**：
-   - 自动提取并归类 **主营品类 / 主营产品**（覆盖英语、法语、西语、德语、希伯来语、阿语等多语言关键词）；
-   - 按 **硬证据（JSON-LD / 联系政策页 / 页脚地址与区号）→ 域名国别后缀 → 币种与语言推测** 三级优先级识别 **品牌国家**；
-   - 结合币种、语言及配送/多地区信息判断 **面向市场**，并生成一句话中文 **综合点评**（如已配置 `LLM_API_KEY`，还可选用大模型精炼）。
-6. **SQLite 持久化 + 不重复推送 + 自动复检未上线新站**：
-   - 每日验真通过的独立站及运行统计自动写入 **`data/shopify_stores.db`**（使用 `DELETE` 日志模式，无 `.db-wal`/`.db-shm` 临时文件），首次运行时会自动从 `output/shopify_stores_*.csv` 回填历史记录；
-   - 只有**验真通过**的域名会写入去重记录（`data/seen_domains.txt` 与 SQLite `stores` 表联合去重）；
-   - 刚注册还在密码页阶段的新域名**不会**写入去重列表，配合 `LOOKBACK_DAYS=1,2,3,7` 会在后续几天自动复检，一旦上线即刻推送。
+> 为何采用混合架构？线上实测发现 Cloudflare Workers 出口直接请求 Shopify 站点会被 Shopify 边缘（同样在 Cloudflare）普遍返回 `HTTP 429`，且 Workers 不支持原始 UDP（大规模 DoH 扫 7 万域名会触发限流）。拆出无状态采集器后，既保留了 D1/R2/Workflows 的云端优势，又彻底消除了 `429` 与 DNS 限流。
 
 ---
 
-## 二、5 分钟零成本部署（GitHub Actions）
+## 一、核心组件与分工
 
-### 第 1 步：创建私有仓库并上传代码
-1. 登录 GitHub，点击 **New repository**，创建一个**Private（私有）**仓库（如 `shopify-daily-monitor`）。
-2. 将本目录（`shopify-daily-monitor`）下的所有文件推送或上传到仓库（注意确保包含隐藏目录 `.github/workflows/daily-monitor.yml`）：
-   ```bash
-   cd shopify-daily-monitor
-   git init
-   git add .
-   git commit -m "init shopify daily monitor"
-   git branch -M main
-   git remote add origin https://github.com/你的用户名/shopify-daily-monitor.git
-   git push -u origin main
-   ```
-
-### 第 2 步：配置邮件 Secrets（推荐 Resend，也兼容 SMTP）
-
-打开仓库 → **Settings** → **Secrets and variables** → **Actions** → **New repository secret**：
-
-#### 方式 A：使用 Resend API（推荐，无需 SMTP 授权码）
-| Secret 名称 | 说明 | 示例 |
+| 组件 | 运行位置 | 职责 |
 | --- | --- | --- |
-| `RESEND_API_KEY` | Resend API Key（`re_` 开头） | `re_xxxxxxxxxxxx` |
-| `EMAIL_TO` | 收件邮箱（多个用英文逗号分隔） | `me@example.com` |
-| `RESEND_FROM` | （可选）发件人地址，默认 `Shopify Monitor <onboarding@resend.dev>` | `Monitor <report@yourdomain.com>` |
-
-> 注意：Resend 默认发件地址 `onboarding@resend.dev` 仅支持发往你 **Resend 账号注册邮箱**；如需发往其他邮箱，需在 Resend 控制台验证自定义域名并配置 `RESEND_FROM`。
-
-#### 方式 B：使用 SMTP 邮箱（未配置 `RESEND_API_KEY` 时自动启用）
-| Secret 名称 | 说明 | 示例 |
-| --- | --- | --- |
-| `SMTP_HOST` | SMTP 服务器地址 | `smtp.qq.com` |
-| `SMTP_PORT` | SMTP 端口 | `465` |
-| `SMTP_USER` | 发件邮箱账号 | `123456@qq.com` |
-| `SMTP_PASS` | **SMTP 授权码 / 应用专用密码**（非登录密码） | `abcdefghijklmnop` |
-| `EMAIL_TO` | 收件邮箱（多个用英文逗号分隔） | `me@example.com` |
-
-> 可选：SMTP 模式下如需指定不同的发件人显示地址，可额外添加 `EMAIL_FROM`。
-
-### 第 3 步：手动测试运行
-1. 打开仓库顶部 **Actions** 标签页。
-2. 左侧选择 **Daily Shopify Independent Store Monitor**。
-3. 点击右侧 **Run workflow** → **Run workflow**（可勾选 `dry_run` 仅生成 CSV 不发邮件先测试）。
-4. 跑通后，每天北京时间 **09:00** 会自动运行并发送邮件日报（可在 `.github/workflows/daily-monitor.yml` 中修改 `cron` 调整时间）。
+| **Worker API** | Cloudflare (`shopify-daily-monitor`) | `GET /health`、`/api/seen-domains`、`/api/ingest/daily`、`/api/weekly/targets`、`/api/ingest/weekly`、`/api/stores`、`/api/runs`、`/api/weekly`、`/api/reports/:type/:date` |
+| **Weekly Workflow** | Cloudflare (`shopify-weekly-traffic-workflow`) | 流式匹配 Tranco ZIP / CrUX GZIP / Majestic CSV → 合并外部 probe → 可选 CrUX API 限速检测 → 写入 D1/R2 → 自动清理低活站 → Resend 周报 |
+| **Daily Workflow** | Cloudflare (`shopify-daily-monitor-workflow`) | 保留为备选/小规模指定域名直测入口（支持 `inputDomains` + `dryRun`） |
+| **D1 数据库** | Cloudflare (`shopify-daily-monitor-db`) | 存储 `stores`、`daily_runs`、`weekly_traffic_checks`、`seen_domains`（见 [migrations/0001_init.sql](migrations/0001_init.sql)） |
+| **R2 存储桶** | Cloudflare (`shopify-daily-monitor-data`) | 存储日报/周报 UTF-8-SIG CSV（`reports/daily/`、`reports/weekly/`）及临时分片 `tmp/` |
+| **Daily Collector** | GitHub Actions (`.github/workflows/daily-collector.yml`) | 每天北京时间 **09:00**（`0 1 * * *`）：拉取 NRD → `dnsx` UDP 初筛 → HTTP 验真打分 → `POST /api/ingest/daily` |
+| **Weekly Collector** | GitHub Actions (`.github/workflows/weekly-collector.yml`) | 每周日北京时间 **20:00**（`0 12 * * 0`）：拉取目标站点 → 实时探测存活/像素/评论插件/商品增量 → `POST /api/ingest/weekly` 并轮询完成 |
 
 ---
 
-## 三、常见邮箱 SMTP 配置参考
+## 二、目录结构
 
-| 邮箱 | `SMTP_HOST` | `SMTP_PORT` | 密码获取方式 |
-| --- | --- | --- | --- |
-| **QQ 邮箱** | `smtp.qq.com` | `465` | 网页版设置 → 账户 → POP3/IMAP/SMTP 服务 → 开启并生成 **授权码** |
-| **163 邮箱** | `smtp.163.com` | `465` | 网页版设置 → POP3/SMTP/IMAP → 开启并获取 **客户端授权密码** |
-| **Gmail** | `smtp.gmail.com` | `465` 或 `587` | 开启两步验证 → Google 账号安全 → 创建 **应用专用密码** |
-
----
-
-## 四、可选调优参数
-
-可在 GitHub 仓库的 **Settings → Secrets and variables → Actions → Variables** 中添加以下变量（或本地写入 `.env`）：
-
-| 变量名 | 默认值 | 说明 |
-| --- | --- | --- |
-| `LOOKBACK_DAYS` | `1,2,3,7` | 回溯哪些天的 NRD 数据（UTC 日期偏移） |
-| `MIN_PRODUCTS` | `3` | 最少真实商品数 |
-| `MIN_SCORE` | `40` | 最低真实度评分（0–100） |
-| `REQUIRE_PIXEL` | `false` | 设为 `true` 时只推送安装了广告/追踪像素的站点（更精准但数量更少） |
-| `SEND_EMPTY_EMAIL` | `true` | 当日无新增时是否仍发送提醒邮件 |
-| `HTTP_CONCURRENCY` | `20` | HTTP 验真并发数 |
-| `DNS_CONCURRENCY` | `250` | DNS 探测并发数 |
-| `MAX_CANDIDATES` | `0` | 最大 HTTP 验真候选域名数（`0` 表示不限制） |
-| `LLM_API_KEY` | （空） | 可选 Secret：填入兼容 OpenAI 格式的 API Key 后，自动用大模型精炼点评（留空为 $0 内置规则点评） |
-| `LLM_BASE_URL` | `https://api.openai.com/v1` | 可选：LLM 接口地址 |
-| `LLM_MODEL` | `gpt-4o-mini` | 可选：LLM 模型名 |
-
----
-
-## 五、SQLite 数据库结构与查询示例
-
-每日结果自动持久化在 `data/shopify_stores.db`，包含两张表：
-
-- **`stores`**：`discovered_date`、`discovered_at`、`domain`（唯一）、`url`、`title`、`description`、`category`、`product_summary`、`brand_country`、`target_market`、`commentary`、`language`、`currency`、`product_count`、`products_with_images`、`products_source`、`price_range`、`pixels`、`has_policy`、`has_domain_email`、`score`、`tier`、`sample_products`、`product_types`。
-- **`daily_runs`**：`run_date`、`ran_at`、`lookback_days`、`scanned_count`、`dns_matched_count`、`verified_count`、`high_intent_count`。
-- **`weekly_traffic_checks`**：`check_date`、`checked_at`、`domain`、`is_alive`、`http_status`、`tranco_rank`、`crux_rank`、`majestic_rank`、`majestic_ref_subnets`、`crux_api_hit`、`crux_origin`、`crux_phone_pct`、`crux_desktop_pct`、`crux_tablet_pct`、`crux_lcp_p75`、`traffic_tier`、`estimated_traffic`、`traffic_score`、`current_product_count`、`product_delta`、`latest_product_update`、`current_pixels`、`new_pixels`、`review_apps`、`notes`（`(check_date, domain)` 唯一）。
-
-常用查询示例（可用 DB Browser for SQLite 或 `sqlite3` CLI 打开）：
-
-```sql
--- 查询最近发现的高意向独立站（含点评）
-SELECT discovered_date, domain, category, brand_country, target_market, score, commentary
-FROM stores
-WHERE score >= 70
-ORDER BY discovered_date DESC, score DESC
-LIMIT 20;
-
--- 按品类和国家统计分布
-SELECT category, brand_country, COUNT(*) AS cnt
-FROM stores
-GROUP BY category, brand_country
-ORDER BY cnt DESC;
-
--- 查询已进入全球流量榜、CrUX 真实访问库或活跃增长的独立站
-SELECT check_date, domain, traffic_tier, estimated_traffic, crux_api_hit, crux_phone_pct, tranco_rank, traffic_score, notes
-FROM weekly_traffic_checks
-WHERE traffic_tier IN ('🚀 已上百万榜', '📈 真实起量(CrUX)', '🔥 投流/增长中')
-ORDER BY check_date DESC, traffic_score DESC;
+```text
+├── .github/workflows/
+│   ├── daily-collector.yml       # 每日无状态采集 Workflow（不写回仓库）
+│   └── weekly-collector.yml      # 每周无状态探测 Workflow（不写回仓库）
+├── collector/
+│   ├── tsconfig.json             # 采集器 Node 类型配置
+│   ├── dnsx.ts                   # dnsx CLI 封装（无 dnsx 时回退 Node dns/promises）
+│   ├── daily.ts                  # 每日采集入口（复用 src/lib/*）
+│   └── weekly.ts                 # 每周探测入口（复用 src/lib/*）
+├── migrations/0001_init.sql      # D1 表结构与索引
+├── src/
+│   ├── index.ts                  # Worker HTTP API 与 Workflow 导出
+│   ├── types.ts                  # 共享类型与规则常量
+│   ├── lib/                      # nrd/dns/verify/analyze/rankings/weekly/db/csv/email/html/utils
+│   └── workflows/                # DailyMonitorWorkflow / WeeklyTrafficWorkflow
+├── test/core.test.ts             # Vitest 单元测试
+└── wrangler.jsonc                # Workers / Workflows / D1 / R2 配置
 ```
 
 ---
 
-## 六、每周流量追踪报告（每周日北京时间 20:00）
+## 三、密钥配置清单
 
-仓库内置 `.github/workflows/weekly-traffic.yml` 与 `weekly_traffic.py`，**每周日 UTC 12:00（北京时间 20:00）** 自动评估 `data/shopify_stores.db` 中的全部独立站，并发送手机端自适应卡片周报 + CSV 附件：
-
-- **3 个免费全球流量/热度榜单**（流式匹配，不占用大内存、无需 API Key）：
-  - **Tranco Top 1M**：综合多源流量热度排名；
-  - **Google CrUX Top Lists**：Chrome 真实用户访问量分桶（`1K`～`1M`）；
-  - **Majestic Million**：独立外链子网数与权威度排名。
-- **Chrome UX Report (CrUX) API 单域名检测（突破 Top 1M 限制）**：
-  - 在 GitHub Secrets 配置免费的 `CRUX_API_KEY` 后，会额外逐站查询 Google 官方 CrUX API（覆盖约 **1500 万+** 真实 Chrome 访问域名，免费额度 150 次/分钟），并返回 **手机/电脑/平板真实访问占比** 与 LCP 性能指标。
-- **实时活跃度与增长检测**：检查存活状态 / 密码锁定页、广告像素新增变化、评论插件（Judge.me / Loox / Yotpo / Okendo / Stamped / Trustpilot 等真实出单代理信号）、商品数量增减及最新上新日期。
-- **五级分类**：`🚀 已上百万榜`、`📈 真实起量(CrUX)`、`🔥 投流/增长中`、`🟢 正常在线`、`⚪ 疑似停运`。
-- **自动瘦身清理规则**：连续 **5 周**（时间跨度 ≥ 28 天，避免手动测试误删）均未进入全球流量榜/CrUX 真实访问库且每周活跃评分 **< 30** 的站点，会自动从 SQLite `stores` 与 `weekly_traffic_checks` 表剔除并 `VACUUM` 压缩；同时保留在 `data/seen_domains.txt` 中，防止后续每日监控重复收录（可通过环境变量 `PRUNE_CONSECUTIVE_WEEKS` / `PRUNE_MAX_SCORE` 调整）。
-
-> 也可在 GitHub Actions → **Weekly Shopify Traffic Report** → **Run workflow** 手动触发（支持 `dry_run` 试跑）。
-
----
-
-## 七、本地运行与测试
-
-如果你本机已安装 Python 3.10+：
+### 1. Cloudflare Workers Secrets（在项目目录执行）
 
 ```bash
-pip install -r requirements.txt
-cp .env.example .env
-# 编辑 .env 填入你的 SMTP 配置
+# 必填：Resend 发信 API Key 与收件邮箱（多个用英文逗号分隔）
+wrangler secret put RESEND_API_KEY
+wrangler secret put EMAIL_TO
 
-# 试运行（不发邮件、不改 seen_domains.txt）
-python monitor.py --dry-run
+# 必填：保护 /api/* 与接收采集器回传的 Bearer Token（可自行生成一个长随机字符串）
+wrangler secret put ADMIN_TOKEN
 
-# 使用本地自定义域名列表测试（例如 ICANN CZDS 数据）
-python monitor.py --input-file my_domains.txt --dry-run
+# 可选：Google Chrome UX Report API Key（免费，突破 Top 1M 榜限制）
+wrangler secret put CRUX_API_KEY
 
-# 正式运行并发邮件
-python monitor.py
+# 可选：自定义发件人地址（未验证域名时默认 onboarding@resend.dev，仅发往 Resend 注册邮箱）
+wrangler secret put RESEND_FROM
 
-# 手动运行每周流量追踪（试运行）
-python weekly_traffic.py --dry-run
+# 可选：兼容 OpenAI 格式的大模型 API Key（精炼中文点评）
+wrangler secret put LLM_API_KEY
 ```
+
+### 2. GitHub Repository Secret（仅需 1 个！）
+
+打开仓库 **Settings → Secrets and variables → Actions → New repository secret**：
+- `ADMIN_TOKEN`：填入与 Cloudflare Workers **完全一致**的 `ADMIN_TOKEN`。
+
+> 可选：如需自定义 Worker 地址，可在 GitHub Actions **Variables** 添加 `WORKER_URL`（默认 `https://shopify-daily-monitor.yanxuejun.workers.dev`）。
 
 ---
 
-## 八、说明与注意事项
+## 四、HTTP API 一览
 
-- GitHub Actions 定时任务在高峰期可能存在几分钟到十几分钟的启动延迟，属于正常现象。
-- WhoisDS 与 WhoisFreaks 属于免费公开数据源，覆盖量足够日常挖掘，但若需**全量无遗漏**的 `.com` / `.net` / `.shop` 等域名，可免费注册 [ICANN CZDS](https://czds.icann.org/) 申请 Zone File 权限，生成新增差集文件后通过 `--input-file` 传入 `monitor.py`。
+### 公开端点
+- `GET /health`：返回服务状态、运行模式（`hybrid`）、D1 各表行数及密钥配置布尔状态。
+
+### 管理与采集端点（需 `Authorization: Bearer <ADMIN_TOKEN>`）
+- `GET /api/seen-domains`：获取 D1 中全部已收录/去重域名。
+- `POST /api/ingest/daily`：接收每日采集验真结果，执行可选 LLM 精炼、写入 R2 CSV、写入 D1 并发送 Resend 日报。
+- `GET /api/weekly/targets?maxStores=0`：获取待周检独立站列表。
+- `POST /api/ingest/weekly`：接收每周实时探测结果（`probes`），存入 R2 并启动 `WeeklyTrafficWorkflow`。
+- `GET /api/workflows/:type/:id`：查询 `daily` / `weekly` Workflow 实例状态。
+- `GET /api/stores?minScore=50&category=美妆护肤&country=美国&limit=50&offset=0`：查询独立站记录。
+- `GET /api/runs?limit=30`：查询最近每日扫描运行统计。
+- `GET /api/weekly?date=2026-12-21`：查询指定日期（默认最新一期）每周流量快照。
+- `GET /api/reports/:type/:date`：从 R2 下载 `daily` 或 `weekly` CSV 报表。
+
+---
+
+## 五、本地开发、验证与 D1 查询
+
+```bash
+npm install
+npm run typecheck
+npm run typecheck:collector
+npm test
+
+# 部署 Cloudflare Worker
+npm run deploy
+
+# 本地运行采集器（试运行，需先设置 ADMIN_TOKEN）
+WORKER_URL=https://shopify-daily-monitor.yanxuejun.workers.dev ADMIN_TOKEN=xxx DRY_RUN=true npm run collect:daily
+WORKER_URL=https://shopify-daily-monitor.yanxuejun.workers.dev ADMIN_TOKEN=xxx DRY_RUN=true MAX_STORES=5 npm run collect:weekly
+
+# 查询 D1 各表数据量
+wrangler d1 execute shopify-daily-monitor-db --remote --command \
+  "SELECT 'stores' AS tbl, COUNT(*) AS cnt FROM stores UNION ALL SELECT 'daily_runs', COUNT(*) FROM daily_runs UNION ALL SELECT 'weekly_traffic_checks', COUNT(*) FROM weekly_traffic_checks UNION ALL SELECT 'seen_domains', COUNT(*) FROM seen_domains;"
+```

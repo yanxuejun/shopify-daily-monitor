@@ -1,0 +1,78 @@
+name: Daily Shopify Collector (Hybrid)
+
+on:
+  schedule:
+    # 每天 UTC 01:00（北京时间 09:00）
+    - cron: '0 1 * * *'
+  workflow_dispatch:
+    inputs:
+      lookback_days:
+        description: '覆盖回溯天数（如 1,2,3,7），留空使用默认配置'
+        required: false
+        default: ''
+      min_products:
+        description: '覆盖最少真实商品数（如 3），留空使用默认配置'
+        required: false
+        default: ''
+      max_candidates:
+        description: '最大 HTTP 验真候选域名数（0 不限制）'
+        required: false
+        default: ''
+      dry_run:
+        description: '试运行（不写 D1、不发邮件，仅存 dry-run CSV 到 R2）'
+        required: false
+        type: boolean
+        default: false
+
+jobs:
+  collect-daily:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Node.js 20
+        uses: actions/setup-node@v4
+        with:
+          node-version: '20'
+          cache: 'npm'
+
+      - name: Install dependencies
+        run: npm ci --no-audit --no-fund
+
+      - name: Install dnsx (fast UDP DNS scanner)
+        continue-on-error: true
+        run: |
+          set -euo pipefail
+          URL=$(curl -fsSL https://api.github.com/repos/projectdiscovery/dnsx/releases/latest \
+            | jq -r '.assets[] | select(.name | test("linux_amd64\\.zip$")) | .browser_download_url' \
+            | head -n 1)
+          if [ -n "${URL:-}" ]; then
+            curl -fsSL "$URL" -o /tmp/dnsx.zip
+            unzip -qo /tmp/dnsx.zip dnsx -d /tmp
+            sudo mv /tmp/dnsx /usr/local/bin/dnsx
+            sudo chmod +x /usr/local/bin/dnsx
+            rm -f /tmp/dnsx.zip
+            dnsx -version
+          else
+            echo "未找到 dnsx linux_amd64 发布包，将回退 Node dns/promises。"
+          fi
+
+      - name: Run daily collector and ingest to Cloudflare Worker
+        env:
+          WORKER_URL: ${{ vars.WORKER_URL || 'https://shopify-daily-monitor.yanxuejun.workers.dev' }}
+          ADMIN_TOKEN: ${{ secrets.ADMIN_TOKEN }}
+          RESEND_API_KEY: ${{ secrets.RESEND_API_KEY }}
+          RESEND_FROM: ${{ secrets.RESEND_FROM || vars.RESEND_FROM || '' }}
+          EMAIL_TO: ${{ secrets.EMAIL_TO }}
+          LOOKBACK_DAYS: ${{ inputs.lookback_days || vars.LOOKBACK_DAYS || '1,2,3,7' }}
+          MIN_PRODUCTS: ${{ inputs.min_products || vars.MIN_PRODUCTS || '3' }}
+          MIN_SCORE: ${{ vars.MIN_SCORE || '40' }}
+          REQUIRE_PIXEL: ${{ vars.REQUIRE_PIXEL || 'false' }}
+          DNS_CONCURRENCY: ${{ vars.DNS_CONCURRENCY || '250' }}
+          HTTP_CONCURRENCY: ${{ vars.HTTP_CONCURRENCY || '15' }}
+          MAX_CANDIDATES: ${{ inputs.max_candidates || vars.MAX_CANDIDATES || '0' }}
+          DRY_RUN: ${{ inputs.dry_run || false }}
+        run: npm run collect:daily

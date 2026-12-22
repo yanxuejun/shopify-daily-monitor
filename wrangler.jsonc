@@ -1,0 +1,66 @@
+{
+  "$schema": "node_modules/wrangler/config-schema.json",
+  "name": "shopify-daily-monitor",
+  "account_id": "1e0f90845725dc7f23f8a8906c3ba2c7",
+  "main": "src/index.ts",
+  "compatibility_date": "2025-12-01",
+  "compatibility_flags": ["nodejs_compat"],
+  "limits": {
+    "cpu_ms": 300000
+  },
+  "observability": {
+    "enabled": true
+  },
+  "d1_databases": [
+    {
+      "binding": "DB",
+      "database_name": "shopify-daily-monitor-db",
+      "database_id": "e5912c42-306b-49a8-90b0-187f528d94d6",
+      "migrations_dir": "migrations"
+    }
+  ],
+  "r2_buckets": [
+    {
+      "binding": "BUCKET",
+      "bucket_name": "shopify-daily-monitor-data"
+    }
+  ],
+  "workflows": [
+    {
+      "name": "shopify-daily-monitor-workflow",
+      "binding": "DAILY_WORKFLOW",
+      "class_name": "DailyMonitorWorkflow",
+      "limits": {
+        "steps": 25000
+      }
+    },
+    {
+      "name": "shopify-weekly-traffic-workflow",
+      "binding": "WEEKLY_WORKFLOW",
+      "class_name": "WeeklyTrafficWorkflow",
+      "limits": {
+        "steps": 25000
+      }
+    }
+  ],
+  "triggers": {
+    "crons": []
+  },
+  "vars": {
+    "LOOKBACK_DAYS": "1,2,3,7",
+    "MIN_PRODUCTS": "3",
+    "MIN_SCORE": "40",
+    "REQUIRE_PIXEL": "false",
+    "SEND_EMPTY_EMAIL": "true",
+    "DNS_CHUNK_SIZE": "1500",
+    "DNS_CONCURRENCY": "25",
+    "HTTP_BATCH_SIZE": "25",
+    "HTTP_CONCURRENCY": "3",
+    "MAX_CANDIDATES": "0",
+    "PRUNE_CONSECUTIVE_WEEKS": "5",
+    "PRUNE_MAX_SCORE": "30",
+    "RESEND_FROM": "Shopify Monitor <onboarding@resend.dev>",
+    "LLM_BASE_URL": "https://api.openai.com/v1",
+    "LLM_MODEL": "gpt-4o-mini"
+  }
+}

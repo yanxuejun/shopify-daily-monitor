@@ -1,0 +1,48 @@
+name: Weekly Shopify Traffic Collector (Hybrid)
+
+on:
+  schedule:
+    # 每周日 UTC 12:00（北京时间每周日 20:00）
+    - cron: '0 12 * * 0'
+  workflow_dispatch:
+    inputs:
+      max_stores:
+        description: '最多探测多少个站点（0 表示全部）'
+        required: false
+        default: '0'
+      dry_run:
+        description: '试运行（不写 D1、不删低活站、不发邮件）'
+        required: false
+        type: boolean
+        default: false
+
+jobs:
+  collect-weekly:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Node.js 20
+        uses: actions/setup-node@v4
+        with:
+          node-version: '20'
+          cache: 'npm'
+
+      - name: Install dependencies
+        run: npm ci --no-audit --no-fund
+
+      - name: Run weekly live probe and trigger Cloudflare Workflow
+        env:
+          WORKER_URL: ${{ vars.WORKER_URL || 'https://shopify-daily-monitor.yanxuejun.workers.dev' }}
+          ADMIN_TOKEN: ${{ secrets.ADMIN_TOKEN }}
+          RESEND_API_KEY: ${{ secrets.RESEND_API_KEY }}
+          RESEND_FROM: ${{ secrets.RESEND_FROM || vars.RESEND_FROM || '' }}
+          EMAIL_TO: ${{ secrets.EMAIL_TO }}
+          CRUX_API_KEY: ${{ secrets.CRUX_API_KEY }}
+          HTTP_CONCURRENCY: ${{ vars.HTTP_CONCURRENCY || '15' }}
+          MAX_STORES: ${{ inputs.max_stores || '0' }}
+          DRY_RUN: ${{ inputs.dry_run || false }}
+        run: npm run collect:weekly
