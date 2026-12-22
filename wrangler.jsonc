@@ -44,10 +44,15 @@
     }
   ],
   "triggers": {
-    "crons": []
+    "crons": [
+      "0 1 * * *",
+      "0 12 * * SUN"
+    ]
   },
   "vars": {
-    "LOOKBACK_DAYS": "1,2,3,7",
+    "LOOKBACK_DAYS": "1,3",
+    "GITHUB_REPO": "yanxuejun/shopify-daily-monitor",
+    "GITHUB_REF": "main",
     "MIN_PRODUCTS": "3",
     "MIN_SCORE": "40",
     "REQUIRE_PIXEL": "false",

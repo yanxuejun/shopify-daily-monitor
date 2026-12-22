@@ -1,9 +1,6 @@
 name: Weekly Shopify Traffic Collector (Hybrid)
 
 on:
-  schedule:
-    # 每周日 UTC 12:00（北京时间每周日 20:00）
-    - cron: '0 12 * * 0'
   workflow_dispatch:
     inputs:
       max_stores:
@@ -19,7 +16,7 @@ on:
 jobs:
   collect-weekly:
     runs-on: ubuntu-latest
-    timeout-minutes: 30
+    timeout-minutes: 25
 
     steps:
       - name: Checkout repository

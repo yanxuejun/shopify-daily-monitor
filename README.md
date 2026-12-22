@@ -17,8 +17,8 @@
 | **Daily Workflow** | Cloudflare (`shopify-daily-monitor-workflow`) | 保留为备选/小规模指定域名直测入口（支持 `inputDomains` + `dryRun`） |
 | **D1 数据库** | Cloudflare (`shopify-daily-monitor-db`) | 存储 `stores`、`daily_runs`、`weekly_traffic_checks`、`seen_domains`（见 [migrations/0001_init.sql](migrations/0001_init.sql)） |
 | **R2 存储桶** | Cloudflare (`shopify-daily-monitor-data`) | 存储日报/周报 UTF-8-SIG CSV（`reports/daily/`、`reports/weekly/`）及临时分片 `tmp/` |
-| **Daily Collector** | GitHub Actions (`.github/workflows/daily-collector.yml`) | 每天北京时间 **09:00**（`0 1 * * *`）：拉取 NRD → `dnsx` UDP 初筛 → HTTP 验真打分 → `POST /api/ingest/daily` |
-| **Weekly Collector** | GitHub Actions (`.github/workflows/weekly-collector.yml`) | 每周日北京时间 **20:00**（`0 12 * * 0`）：拉取目标站点 → 实时探测存活/像素/评论插件/商品增量 → `POST /api/ingest/weekly` 并轮询完成 |
+| **Daily Collector** | GitHub Actions (`.github/workflows/daily-collector.yml`) | 由 Cloudflare Cron 每天北京时间 **09:00**（`0 1 * * *`）准点调用 `workflow_dispatch`：拉取 NRD（默认 `LOOKBACK_DAYS=1,3`）→ `dnsx` UDP 初筛（18 解析器 / 根域 A 记录 / 500 并发）→ HTTP 验真打分 → `POST /api/ingest/daily` |
+| **Weekly Collector** | GitHub Actions (`.github/workflows/weekly-collector.yml`) | 由 Cloudflare Cron 每周日北京时间 **20:00**（`0 12 * * SUN`）准点调用 `workflow_dispatch`：拉取目标站点 → 实时探测存活/像素/评论插件/商品增量 → `POST /api/ingest/weekly` 并轮询完成 |
 
 ---
 
@@ -56,6 +56,9 @@ wrangler secret put EMAIL_TO
 
 # 必填：保护 /api/* 与接收采集器回传的 Bearer Token（可自行生成一个长随机字符串）
 wrangler secret put ADMIN_TOKEN
+
+# 必填：用于由 Cloudflare Cron 准点触发 GitHub workflow_dispatch（注意 Token 有效期，到期需更新）
+wrangler secret put GITHUB_TOKEN
 
 # 可选：Google Chrome UX Report API Key（免费，突破 Top 1M 榜限制）
 wrangler secret put CRUX_API_KEY

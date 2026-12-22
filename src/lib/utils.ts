@@ -37,7 +37,7 @@ export function parseIntEnv(value: string | undefined | null, defaultValue: numb
 }
 
 export function parseLookbackDays(raw: string | undefined | null): number[] {
-  if (!raw || !raw.trim()) return [1, 2, 3, 7];
+  if (!raw || !raw.trim()) return [1, 3];
   const result: number[] = [];
   for (const part of raw.split(",")) {
     const trimmed = part.trim();
@@ -47,7 +47,7 @@ export function parseLookbackDays(raw: string | undefined | null): number[] {
       result.push(d);
     }
   }
-  return result.length > 0 ? result : [1, 2, 3, 7];
+  return result.length > 0 ? result : [1, 3];
 }
 
 export function formatUtcDate(date: Date = new Date()): string {

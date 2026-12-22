@@ -1,13 +1,10 @@
 name: Daily Shopify Collector (Hybrid)
 
 on:
-  schedule:
-    # 每天 UTC 01:00（北京时间 09:00）
-    - cron: '0 1 * * *'
   workflow_dispatch:
     inputs:
       lookback_days:
-        description: '覆盖回溯天数（如 1,2,3,7），留空使用默认配置'
+        description: '覆盖回溯天数（如 1,3），留空使用默认配置'
         required: false
         default: ''
       min_products:
@@ -27,7 +24,7 @@ on:
 jobs:
   collect-daily:
     runs-on: ubuntu-latest
-    timeout-minutes: 30
+    timeout-minutes: 25
 
     steps:
       - name: Checkout repository
@@ -67,11 +64,11 @@ jobs:
           RESEND_API_KEY: ${{ secrets.RESEND_API_KEY }}
           RESEND_FROM: ${{ secrets.RESEND_FROM || vars.RESEND_FROM || '' }}
           EMAIL_TO: ${{ secrets.EMAIL_TO }}
-          LOOKBACK_DAYS: ${{ inputs.lookback_days || vars.LOOKBACK_DAYS || '1,2,3,7' }}
+          LOOKBACK_DAYS: ${{ inputs.lookback_days || vars.LOOKBACK_DAYS || '1,3' }}
           MIN_PRODUCTS: ${{ inputs.min_products || vars.MIN_PRODUCTS || '3' }}
           MIN_SCORE: ${{ vars.MIN_SCORE || '40' }}
           REQUIRE_PIXEL: ${{ vars.REQUIRE_PIXEL || 'false' }}
-          DNS_CONCURRENCY: ${{ vars.DNS_CONCURRENCY || '250' }}
+          DNS_CONCURRENCY: ${{ vars.DNS_CONCURRENCY || '500' }}
           HTTP_CONCURRENCY: ${{ vars.HTTP_CONCURRENCY || '15' }}
           MAX_CANDIDATES: ${{ inputs.max_candidates || vars.MAX_CANDIDATES || '0' }}
           DRY_RUN: ${{ inputs.dry_run || false }}

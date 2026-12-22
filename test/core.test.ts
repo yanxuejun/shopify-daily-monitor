@@ -62,7 +62,7 @@ describe("utils", () => {
 
   it("parses lookback days and filters demo products", () => {
     expect(parseLookbackDays("1, 2, 3, 2, 7")).toEqual([1, 2, 3, 7]);
-    expect(parseLookbackDays("")).toEqual([1, 2, 3, 7]);
+    expect(parseLookbackDays("")).toEqual([1, 3]);
     expect(isDemoProduct("The Complete Snowboard")).toBe(true);
     expect(isDemoProduct("Example T-Shirt")).toBe(true);
     expect(isDemoProduct("Organic Matcha Tea Set")).toBe(false);

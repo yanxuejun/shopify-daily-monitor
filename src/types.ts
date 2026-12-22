@@ -20,6 +20,8 @@ export interface Env {
   RESEND_FROM?: string;
   LLM_BASE_URL?: string;
   LLM_MODEL?: string;
+  GITHUB_REPO?: string;
+  GITHUB_REF?: string;
 
   // Secrets
   RESEND_API_KEY?: string;
@@ -27,6 +29,7 @@ export interface Env {
   CRUX_API_KEY?: string;
   LLM_API_KEY?: string;
   ADMIN_TOKEN?: string;
+  GITHUB_TOKEN?: string;
 }
 
 export interface DailyWorkflowParams {

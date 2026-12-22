@@ -6,7 +6,26 @@ import { join } from "node:path";
 import { isShopifyDns } from "../src/lib/dns";
 import { log, runWithConcurrency } from "../src/lib/utils";
 
-const DNS_RESOLVERS = ["1.1.1.1", "8.8.8.8", "9.9.9.9", "208.67.222.222"];
+const DNS_RESOLVERS = [
+  "1.1.1.1",
+  "1.0.0.1",
+  "8.8.8.8",
+  "8.8.4.4",
+  "9.9.9.9",
+  "149.112.112.112",
+  "208.67.222.222",
+  "208.67.220.220",
+  "94.140.14.14",
+  "94.140.15.15",
+  "76.76.2.0",
+  "76.76.10.0",
+  "185.228.168.9",
+  "185.228.169.9",
+  "64.6.64.6",
+  "64.6.65.6",
+  "4.2.2.1",
+  "4.2.2.2",
+];
 
 export function parseDnsxJsonLines(stdout: string): string[] {
   const matched = new Set<string>();
@@ -56,19 +75,15 @@ function runDnsxScan(domains: readonly string[], concurrency: number): string[] 
   const tempDir = mkdtempSync(join(tmpdir(), "shopify-dnsx-"));
   const listPath = join(tempDir, "domains.txt");
   try {
-    const lines: string[] = [];
-    for (const d of domains) {
-      lines.push(d);
-      lines.push(`www.${d}`);
-    }
-    writeFileSync(listPath, lines.join("\n") + "\n", "utf8");
-    log(`使用 dnsx UDP 并发探测 ${domains.length} 个独立域名（含 www 子域，t=${concurrency}）...`);
+    writeFileSync(listPath, domains.join("\n") + "\n", "utf8");
+    log(
+      `使用 dnsx UDP 并发探测 ${domains.length} 个独立域名（仅根域 A 记录，${DNS_RESOLVERS.length} 解析器，t=${concurrency}）...`
+    );
     const stdout = execFileSync(
       "dnsx",
       [
         "-silent",
         "-a",
-        "-cname",
         "-resp",
         "-json",
         "-t",
@@ -124,7 +139,7 @@ async function runNodeDnsFallback(
 
 export async function filterShopifyViaDnsx(
   domains: readonly string[],
-  concurrency = 250
+  concurrency = 500
 ): Promise<string[]> {
   if (domains.length === 0) return [];
   const started = Date.now();

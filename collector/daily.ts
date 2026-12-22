@@ -45,7 +45,7 @@ async function main(): Promise<void> {
   const minProducts = parseIntEnv(process.env.MIN_PRODUCTS, 3);
   const minScore = parseIntEnv(process.env.MIN_SCORE, 40);
   const requirePixel = parseBool(process.env.REQUIRE_PIXEL, false);
-  const dnsConcurrency = Math.max(10, parseIntEnv(process.env.DNS_CONCURRENCY, 250));
+  const dnsConcurrency = Math.max(10, parseIntEnv(process.env.DNS_CONCURRENCY, 500));
   const httpConcurrency = Math.max(1, parseIntEnv(process.env.HTTP_CONCURRENCY, 15));
   const maxCandidates = Math.max(0, parseIntEnv(process.env.MAX_CANDIDATES, 0));
   const dryRun = parseBool(process.env.DRY_RUN, false);

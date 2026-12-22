@@ -52,6 +52,38 @@ function checkAuth(request: Request, env: Env): Response | null {
   return null;
 }
 
+async function dispatchGitHubWorkflow(
+  env: Env,
+  workflowFile: string
+): Promise<void> {
+  const token = (env.GITHUB_TOKEN ?? "").trim();
+  if (!token) {
+    log(`未配置 GITHUB_TOKEN，跳过触发 GitHub Actions 工作流 ${workflowFile}`);
+    return;
+  }
+  const repo = (env.GITHUB_REPO ?? "yanxuejun/shopify-daily-monitor").trim();
+  const ref = (env.GITHUB_REF ?? "main").trim() || "main";
+  const url = `https://api.github.com/repos/${repo}/actions/workflows/${workflowFile}/dispatches`;
+  const resp = await fetch(url, {
+    method: "POST",
+    headers: {
+      Authorization: `Bearer ${token}`,
+      Accept: "application/vnd.github+json",
+      "User-Agent": "shopify-daily-monitor-worker/2.0",
+      "Content-Type": "application/json",
+    },
+    body: JSON.stringify({ ref }),
+  });
+  if (resp.status === 204 || resp.ok) {
+    log(`已准点触发 GitHub Actions: ${repo}/${workflowFile} @ ${ref} (HTTP ${resp.status})`);
+    return;
+  }
+  const errBody = await resp.text();
+  throw new Error(
+    `触发 GitHub Actions 失败 (${workflowFile}, HTTP ${resp.status}): ${errBody.slice(0, 300)}`
+  );
+}
+
 export default {
   async fetch(request: Request, env: Env): Promise<Response> {
     const url = new URL(request.url);
@@ -72,10 +104,11 @@ export default {
           hasCruxKey: Boolean((env.CRUX_API_KEY ?? "").trim()),
           hasLlmKey: Boolean((env.LLM_API_KEY ?? "").trim()),
           hasAdminToken: Boolean((env.ADMIN_TOKEN ?? "").trim()),
+          hasGithubToken: Boolean((env.GITHUB_TOKEN ?? "").trim()),
         },
         schedules: {
-          daily: "GitHub Actions 0 1 * * * (北京时间 09:00) -> POST /api/ingest/daily",
-          weekly: "GitHub Actions 0 12 * * 0 (北京时间每周日 20:00) -> POST /api/ingest/weekly",
+          daily: "Cloudflare Cron 0 1 * * * (北京时间 09:00) -> GitHub workflow_dispatch daily-collector.yml",
+          weekly: "Cloudflare Cron 0 12 * * SUN (北京时间每周日 20:00) -> GitHub workflow_dispatch weekly-collector.yml",
         },
       });
     }
@@ -384,13 +417,11 @@ export default {
   },
 
   async scheduled(controller: ScheduledController, env: Env): Promise<void> {
-    log(`收到 Cron 触发: ${controller.cron} @ ${new Date(controller.scheduledTime).toISOString()}`);
+    log(`收到 Cloudflare Cron 触发: ${controller.cron} @ ${new Date(controller.scheduledTime).toISOString()}`);
     if (controller.cron === "0 12 * * SUN" || controller.cron === "0 12 * * 0") {
-      const inst = await env.WEEKLY_WORKFLOW.create({ params: { dryRun: false } });
-      log(`已启动每周流量追踪 Workflow: ${inst.id}`);
+      await dispatchGitHubWorkflow(env, "weekly-collector.yml");
     } else {
-      const inst = await env.DAILY_WORKFLOW.create({ params: { dryRun: false } });
-      log(`已启动每日监控 Workflow: ${inst.id}`);
+      await dispatchGitHubWorkflow(env, "daily-collector.yml");
     }
   },
 } satisfies ExportedHandler<Env>;
