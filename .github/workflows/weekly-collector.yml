@@ -16,7 +16,7 @@ on:
 jobs:
   collect-weekly:
     runs-on: ubuntu-latest
-    timeout-minutes: 25
+    timeout-minutes: 60
 
     steps:
       - name: Checkout repository
@@ -39,7 +39,9 @@ jobs:
           RESEND_FROM: ${{ secrets.RESEND_FROM || vars.RESEND_FROM || '' }}
           EMAIL_TO: ${{ secrets.EMAIL_TO }}
           CRUX_API_KEY: ${{ secrets.CRUX_API_KEY }}
-          HTTP_CONCURRENCY: ${{ vars.HTTP_CONCURRENCY || '15' }}
+          HTTP_CONCURRENCY: ${{ vars.HTTP_CONCURRENCY || '50' }}
+          CRUX_MIN_AGE_DAYS: ${{ vars.CRUX_MIN_AGE_DAYS || '7' }}
+          CRUX_MAX_QUERIES: ${{ vars.CRUX_MAX_QUERIES || '2500' }}
           MAX_STORES: ${{ inputs.max_stores || '0' }}
           DRY_RUN: ${{ inputs.dry_run || false }}
         run: npm run collect:weekly

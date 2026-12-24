@@ -6,23 +6,29 @@ import type {
   TrafficResult,
 } from "../types";
 import { chunkArray, formatUtcTimestamp, log, normalizeHost, splitCsvList } from "./utils";
-import { isDomainStale, type StaleCheckRow } from "./weekly";
 
 const D1_BATCH_SIZE = 50;
+const D1_DELETE_IN_SIZE = 80;
+const D1_SEEN_PAGE_SIZE = 10000;
+const D1_STORE_PAGE_SIZE = 5000;
 
 export async function loadSeenDomains(db: D1Database): Promise<Set<string>> {
   const seen = new Set<string>();
-  const [seenRes, storesRes] = await db.batch<{ domain: string }>([
-    db.prepare("SELECT domain FROM seen_domains"),
-    db.prepare("SELECT domain FROM stores"),
-  ]);
-  for (const row of seenRes.results ?? []) {
-    const d = normalizeHost(row.domain);
-    if (d) seen.add(d);
-  }
-  for (const row of storesRes.results ?? []) {
-    const d = normalizeHost(row.domain);
-    if (d) seen.add(d);
+  for (const table of ["seen_domains", "stores"] as const) {
+    let offset = 0;
+    while (true) {
+      const res = await db
+        .prepare(`SELECT domain FROM ${table} LIMIT ? OFFSET ?`)
+        .bind(D1_SEEN_PAGE_SIZE, offset)
+        .all<{ domain: string }>();
+      const rows = res.results ?? [];
+      for (const row of rows) {
+        const d = normalizeHost(row.domain);
+        if (d) seen.add(d);
+      }
+      if (rows.length < D1_SEEN_PAGE_SIZE) break;
+      offset += rows.length;
+    }
   }
   return seen;
 }
@@ -136,68 +142,84 @@ export async function loadStoresAndPrevChecks(
   todayDate: string,
   maxStores = 0
 ): Promise<{ stores: StoreRecord[]; prevMap: Record<string, PrevCheck> }> {
-  const storeRows = await db
-    .prepare(
-      `SELECT domain, url, title, category, brand_country, target_market,
-              product_count, price_range, pixels, discovered_date, score
-       FROM stores
-       ORDER BY score DESC, discovered_date DESC`
-    )
-    .all<Record<string, unknown>>();
-
   const stores: StoreRecord[] = [];
-  for (const row of storeRows.results ?? []) {
-    const domain = normalizeHost(String(row.domain ?? ""));
-    if (!domain) continue;
-    stores.push({
-      domain,
-      url: String(row.url ?? `https://${domain}/`).trim(),
-      title: String(row.title ?? domain).trim(),
-      category: String(row.category ?? "综合百货").trim(),
-      brandCountry: String(row.brand_country ?? "待确认").trim(),
-      targetMarket: String(row.target_market ?? "待确认").trim(),
-      initialProductCount: Number(row.product_count ?? 0),
-      priceRange: String(row.price_range ?? "-").trim(),
-      initialPixels: splitCsvList(row.pixels as string | null),
-      discoveredDate: String(row.discovered_date ?? "").trim(),
-      initialScore: Number(row.score ?? 0),
-    });
-    if (maxStores > 0 && stores.length >= maxStores) break;
+  let storeOffset = 0;
+  while (true) {
+    const remaining = maxStores > 0 ? maxStores - stores.length : D1_STORE_PAGE_SIZE;
+    if (remaining <= 0) break;
+    const pageSize = Math.min(D1_STORE_PAGE_SIZE, remaining);
+    const storeRows = await db
+      .prepare(
+        `SELECT domain, url, title, category, brand_country, target_market,
+                product_count, price_range, pixels, discovered_date, score
+         FROM stores
+         ORDER BY score DESC, discovered_date DESC
+         LIMIT ? OFFSET ?`
+      )
+      .bind(pageSize, storeOffset)
+      .all<Record<string, unknown>>();
+    const rows = storeRows.results ?? [];
+    for (const row of rows) {
+      const domain = normalizeHost(String(row.domain ?? ""));
+      if (!domain) continue;
+      stores.push({
+        domain,
+        url: String(row.url ?? `https://${domain}/`).trim(),
+        title: String(row.title ?? domain).trim(),
+        category: String(row.category ?? "综合百货").trim(),
+        brandCountry: String(row.brand_country ?? "待确认").trim(),
+        targetMarket: String(row.target_market ?? "待确认").trim(),
+        initialProductCount: Number(row.product_count ?? 0),
+        priceRange: String(row.price_range ?? "-").trim(),
+        initialPixels: splitCsvList(row.pixels as string | null),
+        discoveredDate: String(row.discovered_date ?? "").trim(),
+        initialScore: Number(row.score ?? 0),
+      });
+    }
+    if (rows.length < pageSize || (maxStores > 0 && stores.length >= maxStores)) break;
+    storeOffset += rows.length;
   }
 
-  const prevRows = await db
-    .prepare(
-      `SELECT w.domain, w.check_date, w.tranco_rank, w.crux_rank,
-              w.majestic_rank, COALESCE(w.crux_api_hit, 0) AS crux_api_hit,
-              w.current_product_count, w.current_pixels
-       FROM weekly_traffic_checks w
-       INNER JOIN (
-         SELECT domain, MAX(check_date) AS max_date
-         FROM weekly_traffic_checks
-         WHERE check_date < ?
-         GROUP BY domain
-       ) latest
-       ON w.domain = latest.domain AND w.check_date = latest.max_date`
-    )
-    .bind(todayDate)
-    .all<Record<string, unknown>>();
-
   const prevMap: Record<string, PrevCheck> = {};
-  for (const row of prevRows.results ?? []) {
-    const d = normalizeHost(String(row.domain ?? ""));
-    if (!d) continue;
-    prevMap[d] = {
-      checkDate: String(row.check_date ?? ""),
-      trancoRank: row.tranco_rank !== null && row.tranco_rank !== undefined ? Number(row.tranco_rank) : null,
-      cruxRank: row.crux_rank !== null && row.crux_rank !== undefined ? Number(row.crux_rank) : null,
-      majesticRank:
-        row.majestic_rank !== null && row.majestic_rank !== undefined
-          ? Number(row.majestic_rank)
-          : null,
-      cruxApiHit: Number(row.crux_api_hit ?? 0) === 1,
-      currentProductCount: Number(row.current_product_count ?? 0),
-      currentPixels: splitCsvList(row.current_pixels as string | null),
-    };
+  let prevOffset = 0;
+  while (true) {
+    const prevRows = await db
+      .prepare(
+        `SELECT w.domain, w.check_date, w.tranco_rank, w.crux_rank,
+                w.majestic_rank, COALESCE(w.crux_api_hit, 0) AS crux_api_hit,
+                w.current_product_count, w.current_pixels
+         FROM weekly_traffic_checks w
+         INNER JOIN (
+           SELECT domain, MAX(check_date) AS max_date
+           FROM weekly_traffic_checks
+           WHERE check_date < ?
+           GROUP BY domain
+         ) latest
+         ON w.domain = latest.domain AND w.check_date = latest.max_date
+         ORDER BY w.domain ASC
+         LIMIT ? OFFSET ?`
+      )
+      .bind(todayDate, D1_STORE_PAGE_SIZE, prevOffset)
+      .all<Record<string, unknown>>();
+    const rows = prevRows.results ?? [];
+    for (const row of rows) {
+      const d = normalizeHost(String(row.domain ?? ""));
+      if (!d) continue;
+      prevMap[d] = {
+        checkDate: String(row.check_date ?? ""),
+        trancoRank: row.tranco_rank !== null && row.tranco_rank !== undefined ? Number(row.tranco_rank) : null,
+        cruxRank: row.crux_rank !== null && row.crux_rank !== undefined ? Number(row.crux_rank) : null,
+        majesticRank:
+          row.majestic_rank !== null && row.majestic_rank !== undefined
+            ? Number(row.majestic_rank)
+            : null,
+        cruxApiHit: Number(row.crux_api_hit ?? 0) === 1,
+        currentProductCount: Number(row.current_product_count ?? 0),
+        currentPixels: splitCsvList(row.current_pixels as string | null),
+      };
+    }
+    if (rows.length < D1_STORE_PAGE_SIZE) break;
+    prevOffset += rows.length;
   }
 
   return { stores, prevMap };
@@ -265,37 +287,48 @@ export async function findAndPruneStaleStores(
 ): Promise<string[]> {
   if (consecutiveWeeks <= 0) return [];
 
-  const allStores = await db.prepare("SELECT domain FROM stores").all<{ domain: string }>();
-  const domains = (allStores.results ?? [])
+  const minSpan = Math.max(0, (consecutiveWeeks - 1) * 7);
+  // 下推到 D1 SQLite 窗口函数筛选，避免把 80,000+ 行拉入 Worker 内存
+  const staleRes = await db
+    .prepare(
+      `WITH ranked AS (
+         SELECT
+           w.domain,
+           w.check_date,
+           w.http_status,
+           w.tranco_rank,
+           w.crux_rank,
+           w.majestic_rank,
+           COALESCE(w.crux_api_hit, 0) AS crux_api_hit,
+           COALESCE(w.traffic_score, 0) AS traffic_score,
+           ROW_NUMBER() OVER (PARTITION BY w.domain ORDER BY w.check_date DESC) AS rn
+         FROM weekly_traffic_checks w
+         INNER JOIN stores s ON s.domain = w.domain
+       )
+       SELECT domain
+       FROM ranked
+       WHERE rn <= ?1
+       GROUP BY domain
+       HAVING COUNT(*) = ?1
+         AND (julianday(MAX(check_date)) - julianday(MIN(check_date))) >= ?2
+         AND SUM(CASE
+           WHEN tranco_rank IS NOT NULL
+             OR crux_rank IS NOT NULL
+             OR majestic_rank IS NOT NULL
+             OR crux_api_hit = 1
+             OR traffic_score >= ?3
+             OR COALESCE(http_status, 0) = 429
+           THEN 1 ELSE 0 END) = 0
+       ORDER BY domain ASC`
+    )
+    .bind(consecutiveWeeks, minSpan, maxScore)
+    .all<{ domain: string }>();
+
+  const pruned = (staleRes.results ?? [])
     .map((r) => String(r.domain ?? "").trim())
     .filter(Boolean);
-  if (domains.length === 0) return [];
-
-  const checkRes = await db
-    .prepare(
-      `SELECT domain, check_date, http_status, tranco_rank, crux_rank, majestic_rank,
-              COALESCE(crux_api_hit, 0) AS crux_api_hit,
-              COALESCE(traffic_score, 0) AS traffic_score
-       FROM weekly_traffic_checks
-       ORDER BY domain ASC, check_date DESC`
-    )
-    .all<StaleCheckRow & { domain: string }>();
-
-  const byDomain = new Map<string, StaleCheckRow[]>();
-  for (const row of checkRes.results ?? []) {
-    const list = byDomain.get(row.domain) ?? [];
-    if (list.length < consecutiveWeeks) {
-      list.push(row);
-      byDomain.set(row.domain, list);
-    }
-  }
-
-  const pruned = domains
-    .filter((d) => isDomainStale(byDomain.get(d) ?? [], consecutiveWeeks, maxScore))
-    .sort();
 
   if (pruned.length === 0) {
-    const minSpan = Math.max(0, (consecutiveWeeks - 1) * 7);
     log(
       `自动清理检查完成 | 规则: 连续 ${consecutiveWeeks} 周(≥${minSpan}天)无流量且评分 < ${maxScore} | 剔除=0 个`
     );
@@ -313,10 +346,15 @@ export async function findAndPruneStaleStores(
   await appendSeenDomains(db, pruned);
 
   const deleteStmts: D1PreparedStatement[] = [];
-  for (const d of pruned) {
-    deleteStmts.push(db.prepare("DELETE FROM stores WHERE domain = ?").bind(d));
+  for (const chunk of chunkArray(pruned, D1_DELETE_IN_SIZE)) {
+    const placeholders = chunk.map(() => "?").join(", ");
     deleteStmts.push(
-      db.prepare("DELETE FROM weekly_traffic_checks WHERE domain = ?").bind(d)
+      db.prepare(`DELETE FROM stores WHERE domain IN (${placeholders})`).bind(...chunk)
+    );
+    deleteStmts.push(
+      db
+        .prepare(`DELETE FROM weekly_traffic_checks WHERE domain IN (${placeholders})`)
+        .bind(...chunk)
     );
   }
   for (const batch of chunkArray(deleteStmts, D1_BATCH_SIZE)) {

@@ -43,7 +43,7 @@ async function main(): Promise<void> {
   const adminToken = requireEnv("ADMIN_TOKEN");
   const lookbackDays = parseLookbackDays(process.env.LOOKBACK_DAYS);
   const minProducts = parseIntEnv(process.env.MIN_PRODUCTS, 3);
-  const minScore = parseIntEnv(process.env.MIN_SCORE, 40);
+  const minScore = parseIntEnv(process.env.MIN_SCORE, 55);
   const requirePixel = parseBool(process.env.REQUIRE_PIXEL, false);
   const dnsConcurrency = Math.max(10, parseIntEnv(process.env.DNS_CONCURRENCY, 500));
   const httpConcurrency = Math.max(1, parseIntEnv(process.env.HTTP_CONCURRENCY, 15));

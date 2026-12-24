@@ -57,7 +57,7 @@ export class WeeklyTrafficWorkflow extends WorkflowEntrypoint<Env, WeeklyWorkflo
     const maxStores = typeof params.maxStores === "number" ? Math.max(0, params.maxStores) : 0;
     const probesR2Key = (params.probesR2Key ?? "").trim();
     const httpConcurrency = Math.max(2, parseIntEnv(this.env.HTTP_CONCURRENCY, 3));
-    const pruneWeeks = parseIntEnv(this.env.PRUNE_CONSECUTIVE_WEEKS, 5);
+    const pruneWeeks = parseIntEnv(this.env.PRUNE_CONSECUTIVE_WEEKS, 3);
     const pruneMaxScore = parseIntEnv(this.env.PRUNE_MAX_SCORE, 30);
     const tmpPrefix = `tmp/weekly/${runId}/`;
 

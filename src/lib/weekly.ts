@@ -331,16 +331,18 @@ export async function queryCruxApiBatch(
   for (const r of results) {
     if (aborted) break;
     const primaryHost = (r.finalHost || r.store.domain).toLowerCase().replace(/\.+$/, "");
-    const altHost = primaryHost.startsWith("www.")
-      ? primaryHost.slice(4)
-      : `www.${primaryHost}`;
     const candidates = [`https://${primaryHost}`];
-    if (altHost !== primaryHost) candidates.push(`https://${altHost}`);
+    if (!r.finalHost) {
+      const altHost = primaryHost.startsWith("www.")
+        ? primaryHost.slice(4)
+        : `www.${primaryHost}`;
+      if (altHost !== primaryHost) candidates.push(`https://${altHost}`);
+    }
 
     for (const origin of candidates) {
       if (aborted) break;
       for (let attempt = 0; attempt < 2; attempt++) {
-        const waitMs = 450 - (Date.now() - lastCall);
+        const waitMs = 420 - (Date.now() - lastCall);
         if (waitMs > 0) await sleep(waitMs);
         lastCall = Date.now();
 
@@ -425,6 +427,55 @@ export async function queryCruxApiBatch(
   return { results, aborted, hits, queried, errors };
 }
 
+export function shouldQueryCruxApi(
+  store: StoreRecord,
+  probe: LiveStoreProbe,
+  checkDate: string,
+  minAgeDays = 7
+): boolean {
+  if (!probe.isAlive) return false;
+  if (minAgeDays > 0 && store.discoveredDate && /^\d{4}-\d{2}-\d{2}$/.test(store.discoveredDate)) {
+    const checkMs = Date.parse(`${checkDate}T00:00:00Z`);
+    const discMs = Date.parse(`${store.discoveredDate}T00:00:00Z`);
+    if (Number.isFinite(checkMs) && Number.isFinite(discMs)) {
+      const ageDays = (checkMs - discMs) / 86_400_000;
+      if (ageDays < minAgeDays) return false;
+    }
+  }
+  const productDelta = probe.currentProductCount - store.initialProductCount;
+  return (
+    probe.currentPixels.length > 0 ||
+    probe.reviewApps.length > 0 ||
+    productDelta >= 3 ||
+    store.initialScore >= 60
+  );
+}
+
+export function selectCruxCandidates(
+  stores: readonly StoreRecord[],
+  probes: readonly LiveStoreProbe[],
+  checkDate: string,
+  minAgeDays = 7,
+  maxQueries = 2500
+): LiveStoreProbe[] {
+  const storeByDomain = new Map(stores.map((s) => [s.domain, s]));
+  const eligible: Array<{ probe: LiveStoreProbe; priority: number }> = [];
+  for (const probe of probes) {
+    const store = storeByDomain.get(probe.domain);
+    if (!store) continue;
+    if (!shouldQueryCruxApi(store, probe, checkDate, minAgeDays)) continue;
+    const priority =
+      (probe.reviewApps.length > 0 ? 40 : 0) +
+      Math.min(probe.currentPixels.length, 3) * 20 +
+      (probe.currentProductCount - store.initialProductCount >= 3 ? 15 : 0) +
+      store.initialScore;
+    eligible.push({ probe, priority });
+  }
+  eligible.sort((a, b) => b.priority - a.priority);
+  const limit = maxQueries > 0 ? Math.min(maxQueries, eligible.length) : eligible.length;
+  return eligible.slice(0, limit).map((item) => item.probe);
+}
+
 export async function enrichProbesWithCruxApi(
   probes: LiveStoreProbe[],
   apiKey: string
@@ -444,16 +495,18 @@ export async function enrichProbesWithCruxApi(
   for (const p of probes) {
     if (aborted) break;
     const primaryHost = (p.finalHost || p.domain).toLowerCase().replace(/\.+$/, "");
-    const altHost = primaryHost.startsWith("www.")
-      ? primaryHost.slice(4)
-      : `www.${primaryHost}`;
     const candidates = [`https://${primaryHost}`];
-    if (altHost !== primaryHost) candidates.push(`https://${altHost}`);
+    if (!p.finalHost) {
+      const altHost = primaryHost.startsWith("www.")
+        ? primaryHost.slice(4)
+        : `www.${primaryHost}`;
+      if (altHost !== primaryHost) candidates.push(`https://${altHost}`);
+    }
 
     for (const origin of candidates) {
       if (aborted) break;
       for (let attempt = 0; attempt < 2; attempt++) {
-        const waitMs = 450 - (Date.now() - lastCall);
+        const waitMs = 420 - (Date.now() - lastCall);
         if (waitMs > 0) await sleep(waitMs);
         lastCall = Date.now();
 

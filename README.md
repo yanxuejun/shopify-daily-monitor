@@ -17,8 +17,8 @@
 | **Daily Workflow** | Cloudflare (`shopify-daily-monitor-workflow`) | 保留为备选/小规模指定域名直测入口（支持 `inputDomains` + `dryRun`） |
 | **D1 数据库** | Cloudflare (`shopify-daily-monitor-db`) | 存储 `stores`、`daily_runs`、`weekly_traffic_checks`、`seen_domains`（见 [migrations/0001_init.sql](migrations/0001_init.sql)） |
 | **R2 存储桶** | Cloudflare (`shopify-daily-monitor-data`) | 存储日报/周报 UTF-8-SIG CSV（`reports/daily/`、`reports/weekly/`）及临时分片 `tmp/` |
-| **Daily Collector** | GitHub Actions (`.github/workflows/daily-collector.yml`) | 由 Cloudflare Cron 每天北京时间 **09:00**（`0 1 * * *`）准点调用 `workflow_dispatch`：拉取 NRD（默认 `LOOKBACK_DAYS=1,3`）→ `dnsx` UDP 初筛（18 解析器 / 根域 A 记录 / 500 并发）→ HTTP 验真打分 → `POST /api/ingest/daily` |
-| **Weekly Collector** | GitHub Actions (`.github/workflows/weekly-collector.yml`) | 由 Cloudflare Cron 每周日北京时间 **20:00**（`0 12 * * SUN`）准点调用 `workflow_dispatch`：拉取目标站点 → 实时探测存活/像素/评论插件/商品增量 → `POST /api/ingest/weekly` 并轮询完成 |
+| **Daily Collector** | GitHub Actions (`.github/workflows/daily-collector.yml`) | 由 Cloudflare Cron 每天北京时间 **09:00**（`0 1 * * *`）准点调用 `workflow_dispatch`：拉取 NRD（默认 `LOOKBACK_DAYS=1,3`、`MIN_SCORE=55`）→ `dnsx` UDP 初筛（18 解析器 / 根域 A 记录 / 500 并发）→ HTTP 验真打分 → `POST /api/ingest/daily` |
+| **Weekly Collector** | GitHub Actions (`.github/workflows/weekly-collector.yml`) | 由 Cloudflare Cron 每周日北京时间 **20:00**（`0 12 * * SUN`）准点调用 `workflow_dispatch`：拉取目标站点 → **50 并发**实时探测存活/像素/评论插件/商品增量 → **精准 CrUX API 筛选**（仅存活 & 入库 ≥7 天 & 高价值站，上限 2500）→ `POST /api/ingest/weekly`（D1 SQL 下推清理连续 **3 周**无流量低分站） |
 
 ---
 

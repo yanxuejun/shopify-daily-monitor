@@ -1,6 +1,10 @@
 import { sendResendEmail } from "../src/lib/email";
 import { log, parseBool, parseIntEnv, runWithConcurrency, sleep } from "../src/lib/utils";
-import { enrichProbesWithCruxApi, probeSingleStoreLive } from "../src/lib/weekly";
+import {
+  enrichProbesWithCruxApi,
+  probeSingleStoreLive,
+  selectCruxCandidates,
+} from "../src/lib/weekly";
 import type { StoreRecord } from "../src/types";
 
 function requireEnv(name: string): string {
@@ -16,8 +20,10 @@ async function main(): Promise<void> {
     process.env.WORKER_URL || "https://shopify-daily-monitor.yanxuejun.workers.dev"
   ).replace(/\/+$/, "");
   const adminToken = requireEnv("ADMIN_TOKEN");
-  const httpConcurrency = Math.max(1, parseIntEnv(process.env.HTTP_CONCURRENCY, 15));
+  const httpConcurrency = Math.max(1, parseIntEnv(process.env.HTTP_CONCURRENCY, 50));
   const maxStores = Math.max(0, parseIntEnv(process.env.MAX_STORES, 0));
+  const cruxMinAgeDays = Math.max(0, parseIntEnv(process.env.CRUX_MIN_AGE_DAYS, 7));
+  const cruxMaxQueries = Math.max(0, parseIntEnv(process.env.CRUX_MAX_QUERIES, 2500));
   const dryRun = parseBool(process.env.DRY_RUN, false);
 
   const authHeaders = {
@@ -58,23 +64,42 @@ async function main(): Promise<void> {
   }
 
   // 2. 在 GitHub Actions Runner 上高速并发探测存活/像素/评论插件/商品增量（paceMs=0）
-  const probes = await runWithConcurrency(stores, httpConcurrency, (store) =>
-    probeSingleStoreLive(store, 0)
-  );
+  let completed = 0;
+  const startedProbeAt = Date.now();
+  const probes = await runWithConcurrency(stores, httpConcurrency, async (store) => {
+    const p = await probeSingleStoreLive(store, 0);
+    completed++;
+    if (completed % 500 === 0 || completed === stores.length) {
+      const elapsedSec = ((Date.now() - startedProbeAt) / 1000).toFixed(1);
+      log(`实时探测进度: ${completed}/${stores.length}（耗时 ${elapsedSec}s）`);
+    }
+    return p;
+  });
   const aliveCount = probes.filter((p) => p.isAlive).length;
   const rateLimitedCount = probes.filter((p) => p.httpStatus === 429).length;
   log(
     `实时探测完成: 总数=${probes.length}, 存活=${aliveCount}, 429限流=${rateLimitedCount}`
   );
 
-  // 2.5 无缝回退：若 Worker 未配 CRUX_API_KEY 且 Runner 具备，则在 Runner 端执行 CrUX API 探测
+  // 2.5 精准 CrUX API 探测（仅在 Worker 未配 CRUX_API_KEY 且 Runner 具备时启用；跳过刚入库与低活站）
   const localCruxKey = (process.env.CRUX_API_KEY ?? "").trim();
   if (!workerHasCruxKey && localCruxKey) {
-    log("Worker 未配置 CRUX_API_KEY，使用 GitHub Actions Secret 执行 CrUX API 真实访问检测...");
-    const cruxOut = await enrichProbesWithCruxApi(probes, localCruxKey);
-    log(
-      `CrUX API 检测完成 | 请求=${cruxOut.queried} | 命中=${cruxOut.hits} | 异常=${cruxOut.errors}`
+    const candidates = selectCruxCandidates(
+      stores,
+      probes,
+      targetsData.checkDate,
+      cruxMinAgeDays,
+      cruxMaxQueries
     );
+    log(
+      `CrUX API 精准筛选: 总站=${probes.length}, 符合条件=${candidates.length}（跳过 ${probes.length - candidates.length}，规则: 存活 & 入库≥${cruxMinAgeDays}天 & 高价值信号，上限 ${cruxMaxQueries}）`
+    );
+    if (candidates.length > 0) {
+      const cruxOut = await enrichProbesWithCruxApi(candidates, localCruxKey);
+      log(
+        `CrUX API 检测完成 | 请求=${cruxOut.queried} | 命中=${cruxOut.hits} | 异常=${cruxOut.errors}`
+      );
+    }
   }
 
   // 3. 回传 probes 给 Worker 启动 WeeklyTrafficWorkflow（流式三榜 + CrUX API + D1/R2 + 自动清理 + 发信）
@@ -95,8 +120,8 @@ async function main(): Promise<void> {
   const instanceId = ingestJson.id;
   log(`已启动 Cloudflare WeeklyTrafficWorkflow: ${instanceId}，开始轮询结果...`);
 
-  // 4. 轮询直到 Workflow 完成（最长 10 分钟）
-  const deadline = Date.now() + 10 * 60_000;
+  // 4. 轮询直到 Workflow 完成（最长 15 分钟）
+  const deadline = Date.now() + 15 * 60_000;
   while (Date.now() < deadline) {
     await sleep(5_000);
     const stResp = await fetch(`${workerUrl}/api/workflows/weekly/${instanceId}`, {
@@ -166,7 +191,7 @@ async function main(): Promise<void> {
       );
     }
   }
-  log("轮询已达 10 分钟上限，Workflow 仍在 Cloudflare 后台继续运行，请通过 API 或控制台查看。");
+  log("轮询已达 15 分钟上限，Workflow 仍在 Cloudflare 后台继续运行，请通过 API 或控制台查看。");
 }
 
 main().catch((err) => {

@@ -27,7 +27,13 @@ import {
 } from "../src/lib/utils";
 import { computeStoreScore } from "../src/lib/verify";
 import { parseDnsxJsonLines } from "../collector/dnsx";
-import { buildTrafficResultFromProbe, classifyTrafficAndScore, isDomainStale } from "../src/lib/weekly";
+import {
+  buildTrafficResultFromProbe,
+  classifyTrafficAndScore,
+  isDomainStale,
+  selectCruxCandidates,
+  shouldQueryCruxApi,
+} from "../src/lib/weekly";
 import {
   TIER_ALIVE,
   TIER_CRUX_ACTIVE,
@@ -308,6 +314,60 @@ describe("weekly classification, pruning & CSV", () => {
       i === 0 ? { ...r, http_status: 429 } : { ...r, http_status: 200 }
     );
     expect(isDomainStale(has429, 5, 30)).toBe(false);
+
+    // 3 周清理规则（时间跨度 >= 14 天）
+    const threeWeekStale = [
+      { check_date: "2026-12-28", http_status: 200, tranco_rank: null, crux_rank: null, majestic_rank: null, crux_api_hit: 0, traffic_score: 10 },
+      { check_date: "2026-12-21", http_status: 200, tranco_rank: null, crux_rank: null, majestic_rank: null, crux_api_hit: 0, traffic_score: 10 },
+      { check_date: "2026-12-14", http_status: 200, tranco_rank: null, crux_rank: null, majestic_rank: null, crux_api_hit: 0, traffic_score: 20 },
+    ];
+    expect(isDomainStale(threeWeekStale, 3, 30)).toBe(true);
+    expect(
+      isDomainStale(
+        threeWeekStale.map((r, i) => ({ ...r, check_date: `2026-12-1${9 - i}` })),
+        3,
+        30
+      )
+    ).toBe(false);
+  });
+
+  it("filters and prioritizes CrUX API candidates for large store sets", () => {
+    const oldStore = { ...baseStore, domain: "old-high.com", discoveredDate: "2026-12-10", initialScore: 70 };
+    const youngStore = { ...baseStore, domain: "young-high.com", discoveredDate: "2026-12-23", initialScore: 80 };
+    const lowStore = { ...baseStore, domain: "old-low.com", discoveredDate: "2026-12-01", initialScore: 45 };
+    const deadStore = { ...baseStore, domain: "old-dead.com", discoveredDate: "2026-12-01", initialScore: 85 };
+
+    const makeProbe = (domain: string, overrides: Record<string, unknown> = {}) => ({
+      domain,
+      finalHost: domain,
+      isAlive: true,
+      httpStatus: 200,
+      currentProductCount: 5,
+      latestProductUpdate: "2026-12-22",
+      currentPixels: [],
+      newPixels: [],
+      reviewApps: [],
+      ...overrides,
+    });
+
+    const pOldHigh = makeProbe("old-high.com", { currentPixels: ["Meta"] });
+    const pYoungHigh = makeProbe("young-high.com", { currentPixels: ["Meta"] });
+    const pLow = makeProbe("old-low.com");
+    const pDead = makeProbe("old-dead.com", { isAlive: false, httpStatus: 404 });
+
+    expect(shouldQueryCruxApi(oldStore, pOldHigh, "2026-12-24", 7)).toBe(true);
+    expect(shouldQueryCruxApi(youngStore, pYoungHigh, "2026-12-24", 7)).toBe(false);
+    expect(shouldQueryCruxApi(lowStore, pLow, "2026-12-24", 7)).toBe(false);
+    expect(shouldQueryCruxApi(deadStore, pDead, "2026-12-24", 7)).toBe(false);
+
+    const selected = selectCruxCandidates(
+      [oldStore, youngStore, lowStore, deadStore],
+      [pOldHigh, pYoungHigh, pLow, pDead],
+      "2026-12-24",
+      7,
+      10
+    );
+    expect(selected.map((p) => p.domain)).toEqual(["old-high.com"]);
   });
 
   it("parses dnsx JSON output lines accurately", () => {

@@ -255,7 +255,7 @@ export function buildWeeklyEmailHtml(
   checkDate: string,
   results: readonly TrafficResult[],
   prunedDomains: readonly string[] = [],
-  pruneWeeks = 5,
+  pruneWeeks = 3,
   pruneMaxScore = 30
 ): string {
   const ranked = results.filter((r) => r.trafficTier === TIER_RANKED);
@@ -371,7 +371,7 @@ export function buildWeeklyEmailText(
   checkDate: string,
   results: readonly TrafficResult[],
   prunedDomains: readonly string[] = [],
-  pruneWeeks = 5,
+  pruneWeeks = 3,
   pruneMaxScore = 30
 ): string {
   const ranked = results.filter((r) => r.trafficTier === TIER_RANKED);
